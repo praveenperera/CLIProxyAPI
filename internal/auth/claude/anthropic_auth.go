@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/affinity"
+
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -491,11 +493,14 @@ func (o *ClaudeAuth) ExchangeCodeForTokens(ctx context.Context, code, state stri
 		Expire:           time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}
 
+	tokenData.OAuthProvenance, _ = affinity.AcquiredOAuthProvenance("claude", tokenData.AccountUUID, tokenResp.AccessToken)
+
 	// Replay the native login companion lookups and let the profile response win
 	// where it carries identity the token response omitted.
 	if profile := o.inspectOAuthAccount(ctx, tokenResp.AccessToken); profile != nil {
 		tokenData.ProfileResolved = true
 		if value := strings.TrimSpace(profile.Account.UUID); value != "" {
+			tokenData.OAuthProvenance, _ = affinity.AcquiredOAuthProvenance("claude", value, tokenResp.AccessToken)
 			tokenData.AccountUUID = value
 		}
 		if value := strings.TrimSpace(profile.Account.Email); value != "" {
@@ -656,6 +661,7 @@ func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
 	if value := strings.TrimSpace(profile.Account.UUID); value != "" {
 		tokenData.AccountUUID = value
 	}
+	tokenData.OAuthProvenance, _ = affinity.AcquiredOAuthProvenance("claude", profile.Account.UUID, tokenResp.AccessToken)
 	if value := strings.TrimSpace(profile.Organization.UUID); value != "" {
 		tokenData.OrganizationUUID = value
 	}
@@ -680,6 +686,7 @@ func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
 //   - *ClaudeTokenStorage: A new token storage instance
 func (o *ClaudeAuth) CreateTokenStorage(bundle *ClaudeAuthBundle) *ClaudeTokenStorage {
 	storage := &ClaudeTokenStorage{
+		OAuthProvenance:  bundle.TokenData.OAuthProvenance,
 		AccessToken:      bundle.TokenData.AccessToken,
 		RefreshToken:     bundle.TokenData.RefreshToken,
 		LastRefresh:      bundle.LastRefresh,
@@ -750,6 +757,7 @@ func (o *ClaudeAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken st
 //   - storage: The existing token storage to update
 //   - tokenData: The new token data to apply
 func (o *ClaudeAuth) UpdateTokenStorage(storage *ClaudeTokenStorage, tokenData *ClaudeTokenData) {
+	storage.OAuthProvenance = tokenData.OAuthProvenance
 	storage.AccessToken = tokenData.AccessToken
 	storage.RefreshToken = tokenData.RefreshToken
 	storage.LastRefresh = time.Now().Format(time.RFC3339)

@@ -167,6 +167,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		ResponseHeaders:  record.ResponseHeaders,
 	}
 
+	inputTransformations := inputTransformationsPayload(record)
 	payload, err := json.Marshal(queuedUsageDetail{
 		requestDetail:         detail,
 		AccountingVersion:     coreusage.TokenAccountingSchemaVersion,
@@ -210,6 +211,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		Iterations:            usageDetail.IterationSlice(),
 		CostDetails:           usageDetail.CostDetails.Clone(),
 		Measurements:          usageDetail.MeasurementSlice(),
+		InputTransformations:  inputTransformations,
 	})
 	if err != nil {
 		return
@@ -260,6 +262,8 @@ type queuedUsageDetail struct {
 	Iterations            []coreusage.IterationUsage  `json:"iterations,omitempty"`
 	CostDetails           *coreusage.CostDetails      `json:"cost_details,omitempty"`
 	Measurements          []coreusage.Measurement     `json:"measurements,omitempty"`
+
+	InputTransformations *coreusage.InputTransformationCounts `json:"input_transformations,omitempty"`
 }
 
 type requestDetail struct {

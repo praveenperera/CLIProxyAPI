@@ -623,7 +623,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if !sess.beginDuplexCreate(conn) {
 				extendCodexWebsocketReadDeadline(conn)
 			}
-			if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
+			if errWrite := writeCodexWebsocketMessageContext(streamCtx, sess, conn, payload); errWrite != nil {
 				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 				return false
 			}
@@ -771,7 +771,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					if !sess.beginDuplexSteer(conn) {
 						extendCodexWebsocketReadDeadline(conn)
 					}
-					if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
+					if errWrite := writeCodexWebsocketMessageContext(streamCtx, sess, conn, payload); errWrite != nil {
 						fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 						return
 					}
