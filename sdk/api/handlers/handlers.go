@@ -844,6 +844,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 		newCtx = coreauth.WithCodexExtraUserAgents(newCtx, cfg.Client.Codex.ExtraUserAgents)
 	}
 	newCtx = coreauth.WithCodexClientRequest(newCtx, coreauth.IsCodexClientRequest(newCtx))
+	newCtx = h.captureChatBoundary(newCtx)
 	newCtx = context.WithValue(newCtx, "handler", handler)
 	return newCtx, func(params ...interface{}) {
 		if c != nil {

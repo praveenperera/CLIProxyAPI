@@ -385,7 +385,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, b, e.modelLevelCooling())
 		return resp, err
 	}
-	data, errRead := io.ReadAll(httpResp.Body)
+	data, errRead := helps.ReadCodexQuotaSSE(ctx, httpResp.Body)
 	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 
 	events := helps.NewCodexSSEScanner(ctx, bytes.NewReader(data), len(data)+1)

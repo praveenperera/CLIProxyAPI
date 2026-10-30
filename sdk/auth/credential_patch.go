@@ -54,6 +54,8 @@ func ParseCredentialFieldPatch(fields map[string]json.RawMessage) (*CredentialFi
 			switch root {
 			case "weight", "request_retry", "excluded_models", "model_aliases", coreauth.AttributeAuthKind:
 				return nil, fmt.Errorf("%s does not support nested fields", root)
+			case "quota_weight":
+				return nil, fmt.Errorf("quota_weight does not support nested fields")
 			}
 		}
 		raw := normalized[path]
@@ -102,6 +104,11 @@ func ParseCredentialFieldPatch(fields map[string]json.RawMessage) (*CredentialFi
 		case "model_aliases":
 			if _, errAliases := DecodeOAuthModelAliases(value); errAliases != nil {
 				return nil, errAliases
+			}
+		case "quota_weight":
+			var errQuota error
+			if value, errQuota = parseQuotaWeightPatchValue(value); errQuota != nil {
+				return nil, errQuota
 			}
 		case coreauth.AttributeAuthKind:
 			if value != nil {
@@ -162,6 +169,10 @@ func (p *CredentialFieldPatch) Apply(a *coreauth.Auth) {
 	fields := coreauth.CloneMetadata(p.fields)
 	for path, value := range fields {
 		if (path == "weight" || path == "request_retry" || path == coreauth.AttributeAuthKind) && value == nil {
+			delete(a.Metadata, path)
+			continue
+		}
+		if path == "quota_weight" && value == nil {
 			delete(a.Metadata, path)
 			continue
 		}

@@ -46,6 +46,7 @@ func RefreshCodexOuter(ctx context.Context, svc *codexauth.CodexAuth, auth *clip
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
+	auth.Metadata["oauth_provenance"] = td.OAuthProvenance
 	auth.Metadata["id_token"] = td.IDToken
 	auth.Metadata["access_token"] = td.AccessToken
 	if td.RefreshToken != "" {

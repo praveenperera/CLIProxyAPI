@@ -31,6 +31,7 @@ func RefreshClaude(ctx context.Context, cfg *config.Config, auth *cliproxyauth.A
 		return nil, err
 	}
 	claudeauth.EnsureMetadataMap(&auth.Metadata)
+	claudeauth.StoreMetadataValue(&auth.Metadata, "oauth_provenance", td.OAuthProvenance)
 	claudeauth.StoreMetadataValue(&auth.Metadata, "access_token", td.AccessToken)
 	claudeauth.StoreMetadataString(&auth.Metadata, "refresh_token", td.RefreshToken)
 	// Profile fields are optional when token rotation succeeds but the follow-up

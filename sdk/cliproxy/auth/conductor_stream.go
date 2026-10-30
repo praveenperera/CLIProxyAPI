@@ -1163,14 +1163,17 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 			onUpstreamAttempt(auth)
 		}
 		var preRefreshStreamErr error
+		execCtx = m.observationContextForAuth(execCtx, auth)
+		transient := m.newTransientRetry()
 		attemptCtx := startAttempt(execCtx)
 		startStream := time.Now()
 		attemptStart := startStream
-		var streamResult *cliproxyexecutor.StreamResult
+		var streamAttempt transientStreamAttempt
 		errStream := errIntercept
 		if errStream == nil {
-			streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+			streamAttempt, errStream = transient.stream(&attemptCtx, &executionSeq, auth, execReq, execOpts, executor)
 		}
+		streamResult := streamAttempt.result
 		syncActiveAuth()
 		errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
 		if errIntercept == nil && !executorReportsAntigravityBusinessAttempt(executor) && (errStream == nil || hasUpstreamExecutionAttempt(errStream)) {
@@ -1197,6 +1200,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 				if okRefresh {
 					preRefreshStreamErr = errStream
 					auth = refreshed
+					execCtx = m.observationContextForAuth(execCtx, auth)
 					publishSelectedAuthMetadata(execOpts.Metadata, auth)
 					didRefreshOnUnauthorized = true
 					execCtx = m.newUpstreamAttemptContext(execCtx)
@@ -1206,7 +1210,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
 					attemptStart = startRetry
-					streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+					streamAttempt, errStream = transient.stream(&attemptCtx, &executionSeq, auth, execReq, execOpts, executor)
+					streamResult = streamAttempt.result
 					syncActiveAuth()
 					errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
 					if !executorReportsAntigravityBusinessAttempt(executor) && (errStream == nil || hasUpstreamExecutionAttempt(errStream)) {
@@ -1288,7 +1293,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 
 		var preRefreshBootstrapErr error
 		var preRefreshBootstrapHeaders http.Header
-		buffered, closed, bootstrapErr := readStreamBootstrap(attemptCtx, streamResult.Chunks)
+		buffered, closed, bootstrapErr := streamAttempt.buffered, streamAttempt.closed, streamAttempt.bootstrapErr
 		syncActiveAuth()
 		bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 		if errCtx := execCtx.Err(); errCtx != nil {
@@ -1308,6 +1313,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					preRefreshBootstrapErr = bootstrapErr
 					preRefreshBootstrapHeaders = streamResult.Headers
 					auth = refreshed
+					execCtx = m.observationContextForAuth(execCtx, auth)
 					publishSelectedAuthMetadata(execOpts.Metadata, auth)
 					didRefreshOnUnauthorized = true
 					execCtx = m.newUpstreamAttemptContext(execCtx)
@@ -1317,7 +1323,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
 					attemptStart = startRetry
-					retryStream, retryErr := executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+					retryAttempt, retryErr := transient.stream(&attemptCtx, &executionSeq, auth, execReq, execOpts, executor)
+					retryStream := retryAttempt.result
 					syncActiveAuth()
 					retryErr = markUpstreamExecutionAttemptFromContext(attemptCtx, retryErr)
 					retryStream, retryErr = validateStreamResult(retryStream, retryErr)
@@ -1333,7 +1340,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 						streamResult = &cliproxyexecutor.StreamResult{}
 					} else {
 						streamResult = retryStream
-						buffered, closed, bootstrapErr = readStreamBootstrap(attemptCtx, streamResult.Chunks)
+						buffered, closed, bootstrapErr = retryAttempt.buffered, retryAttempt.closed, retryAttempt.bootstrapErr
 						syncActiveAuth()
 						bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 						if errCtx := execCtx.Err(); errCtx != nil {

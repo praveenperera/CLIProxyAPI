@@ -56,6 +56,9 @@ func (s *Service) Run(ctx context.Context) error {
 		s.homeMu.Unlock()
 	}()
 
+	if errProfile := s.initQuotaAffinity(); errProfile != nil {
+		return errProfile
+	}
 	s.startModelCatalogUpdaters(ctx)
 
 	s.usageMgr().Start(ctx)
@@ -126,6 +129,8 @@ func (s *Service) Run(ctx context.Context) error {
 			apiKeyResult = &APIKeyClientResult{}
 		}
 	}
+
+	s.startQuotaPoller(ctx)
 
 	// legacy clients removed; no caches to refresh
 
@@ -285,6 +290,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	s.shutdownOnce.Do(func() {
 		s.shutdownCleanupStarted.Store(true)
+		s.stopQuotaPoller()
 
 		s.homeMu.Lock()
 		runCancel := s.runCancel
@@ -445,6 +451,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 
 		s.shutdownAntigravitySnapshotTracking()
 		helps.RetireProxyPoolPublisher(s.proxyPoolPublisher)
+		s.finishQuotaAffinity(&shutdownErr)
 	})
 	return errors.Join(refreshErr, shutdownErr)
 }

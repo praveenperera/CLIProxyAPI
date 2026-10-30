@@ -1542,6 +1542,7 @@ func applyClaudeHeadersWithDeviceProfile(
 	}
 	applyCLIFingerprint := fp.ProfileClaudeCodeCLI || wirePolicy.Cloak
 	preserveCallerFingerprint := !applyCLIFingerprint && !confirmedClaudeCode
+	nativePreserve := helps.NativeFingerprintOverride(r.Context(), &preserveCallerFingerprint, &confirmedClaudeCode)
 	useOAuthBetas := fp.UseOAuthBetas
 	isAnthropicBase := isAnthropicUpstreamURL(r.URL)
 	if strings.TrimSpace(apiKey) != "" {
@@ -1638,7 +1639,7 @@ func applyClaudeHeadersWithDeviceProfile(
 		baseBetas = withClaudeAdvisorToolBeta(baseBetas)
 	}
 	supportsEffort := claudeRequestSupportsEffortFromSummary(&summary)
-	if !supportsEffort && !preserveThreadCapabilities {
+	if !nativePreserve && !supportsEffort && !preserveThreadCapabilities {
 		baseBetas = withoutClaudeBeta(baseBetas, claudeEffortBeta)
 	}
 	existingSet := make(map[string]bool)
@@ -1741,6 +1742,7 @@ func applyClaudeHeadersWithDeviceProfile(
 		}
 		baseBetas = threadCapabilities
 	}
+	nativeBetas := baseBetas
 	if wirePolicy.Uncloak {
 		baseBetas = withoutClaudeBeta(baseBetas, claudeCodeBeta)
 		baseBetas = withoutClaudeBeta(baseBetas, claudeOAuthBeta)
@@ -1801,6 +1803,9 @@ func applyClaudeHeadersWithDeviceProfile(
 		emittedBetas = withClaudeBetaAppended(emittedBetas, beta)
 	}
 	applyBetaHeader := func() {
+		if helps.ApplyNativeBetaHeader(nativePreserve, r.Header, nativeBetas) {
+			return
+		}
 		if strings.TrimSpace(emittedBetas) == "" {
 			r.Header.Del("Anthropic-Beta")
 			return
@@ -1865,7 +1870,7 @@ func applyClaudeHeadersWithDeviceProfile(
 			resetHeader("Accept", defaultAccept)
 			resetHeader("Accept-Encoding", defaultAcceptEncoding)
 		}
-		if isAnthropicBase {
+		if isAnthropicBase || nativePreserve {
 			applyBetaHeader()
 			restoreCallerTransport()
 		} else if stream {

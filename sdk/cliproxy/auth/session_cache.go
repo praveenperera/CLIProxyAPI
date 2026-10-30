@@ -57,6 +57,9 @@ type SessionCache struct {
 	releasedUnprotectedAuths *authModelReleaseTracker
 	releasedHistory          *sessionHistoryTracker
 	protectModel             func(string) bool
+
+	// changes counts group writes and removals so a saver can skip unchanged snapshots
+	changes uint64
 }
 
 type sessionReleaseEntry struct {
@@ -378,7 +381,7 @@ func newSessionCacheWithOptions(ttl time.Duration, maxEntries int, nowFunc func(
 		nowFunc:          nowFunc,
 		stopCh:           make(chan struct{}),
 	}
-	go c.cleanupLoop()
+	go c.cleanupLoop(ttl)
 	return c
 }
 
@@ -1874,6 +1877,7 @@ func (c *SessionCache) replaceAliasGroupsLocked(authID string, expiresAt time.Ti
 	bindingCopy := pruneBindingAliasesToKeys(aliases, binding)
 	entry := sessionEntry{authID: authID, expiresAt: expiresAt, aliases: append([]string(nil), aliases...), binding: bindingCopy, crossAccount: crossAccount}
 	c.groups[primaryKey] = entry
+	c.changes++
 	if bindingCopy.sequence != 0 {
 		for _, sid := range bindingIdentitySessionIDs(bindingCopy) {
 			if c.sessionGroups[sid] == nil {
@@ -1921,6 +1925,7 @@ func (c *SessionCache) removeAliasGroupLocked(entry sessionEntry) {
 	primaryKey := entry.aliases[0]
 	if currentGroup, ok := c.groups[primaryKey]; ok && sameSessionEntryGroup(currentGroup, entry) {
 		delete(c.groups, primaryKey)
+		c.changes++
 		for _, sid := range bindingIdentitySessionIDs(currentGroup.binding) {
 			if groups := c.sessionGroups[sid]; groups != nil {
 				delete(groups, primaryKey)
@@ -2637,8 +2642,10 @@ func (c *SessionCache) Stop() {
 	})
 }
 
-func (c *SessionCache) cleanupLoop() {
-	interval := c.ttl / 2
+// cleanupLoop takes the construction TTL so it never reads ttl while setTTL changes it; the
+// sweep interval only affects how soon expired entries are freed
+func (c *SessionCache) cleanupLoop(ttl time.Duration) {
+	interval := ttl / 2
 	if interval < time.Millisecond {
 		interval = time.Millisecond
 	}
