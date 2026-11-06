@@ -434,6 +434,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		s.shutdownAntigravitySnapshotTracking()
 		helps.RetireProxyPoolPublisher(s.proxyPoolPublisher)
 		usage.StopDefault()
+		stopChatHistory()
 		s.finishQuotaAffinity(ctx, &shutdownErr)
 	})
 	return errors.Join(refreshErr, shutdownErr)
