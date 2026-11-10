@@ -73,7 +73,7 @@ func requestLogCaptureEnabled(cfg *config.Config) bool {
 
 // RecordAPIRequest stores the upstream request metadata in Gin context for request logging.
 func RecordAPIRequest(ctx context.Context, cfg *config.Config, info UpstreamRequestLog) {
-	chathistory.CaptureRequest(ctx, info.Body)
+	chathistory.CaptureRequestBody(ctx, info.Body, info.BodyWriter)
 	if cfg == nil || cfg.CommercialMode {
 		return
 	}
@@ -408,6 +408,7 @@ func writeAPIRequestLogHeader(w io.StringWriter, index int, info UpstreamRequest
 // RecordAPIResponseMetadata captures upstream response status/header information for the latest attempt.
 func RecordAPIResponseMetadata(ctx context.Context, cfg *config.Config, status int, headers http.Header) {
 	chathistory.CaptureStatus(ctx, status)
+	chathistory.CaptureHeaders(ctx, headers)
 	coreexecutor.ObserveQuotaHeaders(ctx, headers)
 	logging.SetResponseHeaders(ctx, headers)
 	if !requestLogCaptureEnabled(cfg) {
@@ -781,6 +782,7 @@ func RecordAPIWebsocketRequest(ctx context.Context, cfg *config.Config, info Ups
 
 // RecordAPIWebsocketHandshake stores the upstream websocket handshake response metadata.
 func RecordAPIWebsocketHandshake(ctx context.Context, cfg *config.Config, status int, headers http.Header) {
+	chathistory.CaptureHeaders(ctx, headers)
 	coreexecutor.ObserveQuotaHeaders(ctx, headers)
 	logging.SetResponseHeaders(ctx, headers)
 	if !requestLogCaptureEnabled(cfg) {
