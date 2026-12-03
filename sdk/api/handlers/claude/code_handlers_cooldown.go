@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -48,12 +48,14 @@ func (h *ClaudeCodeAPIHandler) claudeCodeLongCooldownResponse(c *gin.Context, ms
 	if !strings.HasPrefix(c.GetHeader("User-Agent"), "claude-cli") {
 		return 0, nil, false
 	}
+	mixed := coreauth.IsQuotaCooldownWithUnauthorized(msg.Error)
 	var cooldown interface{ IsModelCooldown() bool }
-	if !errors.As(msg.Error, &cooldown) || !cooldown.IsModelCooldown() {
+	if !mixed && (!errors.As(msg.Error, &cooldown) || !cooldown.IsModelCooldown()) {
 		return 0, nil, false
 	}
 
-	seconds, errAtoi := strconv.Atoi(coreauth.SafeResponseHeaders(msg.Error).Get("Retry-After"))
+	retryAfter := coreauth.SafeResponseHeaders(msg.Error).Get("Retry-After")
+	seconds, errAtoi := strconv.Atoi(retryAfter)
 	resetIn := time.Duration(seconds) * time.Second
 	if errAtoi != nil || resetIn <= claudeCodeMaxRetryAfter {
 		return 0, nil, false
@@ -61,6 +63,9 @@ func (h *ClaudeCodeAPIHandler) claudeCodeLongCooldownResponse(c *gin.Context, ms
 
 	inner := h.toClaudeError(msg)
 	inner.Error.Type = "rate_limit_error"
+	if mixed {
+		inner.Error.Message = "Usage limit reached. For accounts with an authentication error, sign in again or check the API key."
+	}
 	innerBody, errMarshal := json.Marshal(inner)
 	if errMarshal != nil {
 		return 0, nil, false
@@ -75,6 +80,9 @@ func (h *ClaudeCodeAPIHandler) claudeCodeLongCooldownResponse(c *gin.Context, ms
 	})
 	if errMarshal != nil {
 		return 0, nil, false
+	}
+	if mixed {
+		c.Header("Retry-After", retryAfter)
 	}
 	return http.StatusServiceUnavailable, body, true
 }

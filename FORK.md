@@ -4,6 +4,7 @@ This fork tracks the latest release of [router-for-me/CLIProxyAPI](https://githu
 
 - Claude between-tools thinking ([docs/claude-between-tools.md](docs/claude-between-tools.md))
 - Quota-aware chat routing with always-on session affinity, quota weights, ordered priority tiers and native Claude history preservation ([docs/quota-aware-chat-affinity.md](docs/quota-aware-chat-affinity.md))
+- Clearing quota cooldowns when a usage poll sees an account's limits reset upstream, and a `/routing/cooldown/clear` endpoint to clear cooldowns and cached quota readings by hand ([docs/quota-aware-chat-affinity.md](docs/quota-aware-chat-affinity.md#recover-when-limits-are-reset-upstream))
 - Same-account retries for brief upstream errors (`routing.transient-retries`)
 - Quota history and per-session prompt cache usage reports in the v8 management API ([docs/management-api-v8.md](docs/management-api-v8.md))
 - Chat history capture to ClickHouse, storing each message once ([docs/chat-history.md](docs/chat-history.md))

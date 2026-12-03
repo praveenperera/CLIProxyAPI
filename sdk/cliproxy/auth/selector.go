@@ -957,7 +957,7 @@ func getAvailableAuthsWithPriorityModeForRequest(ctx context.Context, auths []*A
 				blockingReasons.RecordCandidate(ctx, candidate, model, now, clientHeaders...)
 			}
 		}
-		return nil, newAuthUnavailableErrorWithCauseAndSummary(earliest, now, nil, blockingReasons.BlockingSummary())
+		return nil, newAuthUnavailableErrorWithCauseAndSummary(earliest, now, nil, blockingReasons)
 	}
 
 	return availableAuthsFromPriorityBuckets(availableByPriority, allPriorities), nil

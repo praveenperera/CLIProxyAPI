@@ -268,8 +268,8 @@ func decodeHomeDispatchError(raw []byte) error {
 		result.HTTPStatus = http.StatusTooManyRequests
 	case "auth_not_found", "auth_unavailable":
 		result.HTTPStatus = http.StatusServiceUnavailable
-		if summary := detail.BlockingReasons.BlockingSummary(); summary != "" {
-			return &authUnavailableError{base: result, blockingSummary: summary}
+		if detail.BlockingReasons.MixedReasons() != nil {
+			return &authUnavailableError{base: result, blockingReasons: detail.BlockingReasons}
 		}
 	case "refresh_temporarily_unavailable", "home_unavailable",
 		"concurrency_protocol_required", "concurrency_tracker_unavailable", "concurrency_node_unavailable":

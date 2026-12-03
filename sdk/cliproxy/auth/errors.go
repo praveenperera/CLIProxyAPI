@@ -618,20 +618,19 @@ type authUnavailableError struct {
 	cause           error
 	base            *Error
 	retryAfter      time.Duration
-	blockingSummary string
+	blockingReasons CredentialBlockingSummary
 }
 
 func newAuthUnavailableError(next, now time.Time) error {
-	return newAuthUnavailableErrorWithCauseAndSummary(next, now, nil, "")
+	return newAuthUnavailableErrorWithCauseAndSummary(next, now, nil, CredentialBlockingSummary{})
 }
 
 func newAuthUnavailableErrorWithCause(next, now time.Time, cause error) error {
-	return newAuthUnavailableErrorWithCauseAndSummary(next, now, cause, "")
+	return newAuthUnavailableErrorWithCauseAndSummary(next, now, cause, CredentialBlockingSummary{})
 }
 
-func newAuthUnavailableErrorWithCauseAndSummary(next, now time.Time, cause error, blockingSummary string) error {
+func newAuthUnavailableErrorWithCauseAndSummary(next, now time.Time, cause error, blockingReasons CredentialBlockingSummary) error {
 	err := &Error{Code: "auth_unavailable", Message: "no auth available"}
-	blockingSummary = strings.TrimSpace(blockingSummary)
 	if next.After(now) {
 		err.HTTPStatus = http.StatusServiceUnavailable
 		err.Retryable = true
@@ -639,14 +638,14 @@ func newAuthUnavailableErrorWithCauseAndSummary(next, now time.Time, cause error
 			cause:           cause,
 			base:            err,
 			retryAfter:      next.Sub(now),
-			blockingSummary: blockingSummary,
+			blockingReasons: blockingReasons,
 		}
 	}
-	if blockingSummary != "" {
+	if blockingReasons.MixedReasons() != nil {
 		return &authUnavailableError{
 			cause:           cause,
 			base:            err,
-			blockingSummary: blockingSummary,
+			blockingReasons: blockingReasons,
 		}
 	}
 	if cause != nil {
@@ -663,7 +662,7 @@ func AuthUnavailableBlockingSummary(err error) string {
 	}
 	var unavailable *authUnavailableError
 	if errors.As(err, &unavailable) && unavailable != nil {
-		return strings.TrimSpace(unavailable.blockingSummary)
+		return unavailable.blockingReasons.BlockingSummary()
 	}
 	var summarized interface{ BlockingSummary() string }
 	if errors.As(err, &summarized) {
@@ -678,8 +677,8 @@ func (e *authUnavailableError) Error() string {
 	}
 	baseText := e.base.Error()
 	var parts []string
-	if e.blockingSummary != "" && !strings.Contains(baseText, e.blockingSummary) {
-		parts = append(parts, "blocked: "+e.blockingSummary)
+	if summary := e.blockingReasons.BlockingSummary(); summary != "" && !strings.Contains(baseText, summary) {
+		parts = append(parts, "blocked: "+summary)
 	}
 	if e.cause != nil {
 		summary := ExtractUpstreamErrorSummary(e.cause.Error())
@@ -764,7 +763,7 @@ func (e *authUnavailableError) WithAuthError(cause *Error) error {
 		cause:           e.cause,
 		base:            cause,
 		retryAfter:      e.retryAfter,
-		blockingSummary: e.blockingSummary,
+		blockingReasons: e.blockingReasons,
 	}
 }
 
