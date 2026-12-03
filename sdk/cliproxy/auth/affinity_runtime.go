@@ -31,6 +31,9 @@ type affinityRuntime struct {
 	pollBackoff  map[string]pollBackoff
 	pollSkipped  map[string]string
 	history      *quotaHistory
+
+	// pollReadings holds each credential's last usage-read fractions for reset detection
+	pollReadings map[string]pollReading
 }
 
 // pollBackoff delays the next usage read for a credential the provider rate limited
@@ -742,18 +745,20 @@ func (d quotaHTTPDoer) Do(req *http.Request) (*http.Response, error) {
 	}
 	return d.delegate.HttpRequest(req.Context(), d.auth, req)
 }
-func (m *Manager) pollQuotaCredential(ctx context.Context, id string, r *affinityRuntime) {
+
+// pollQuotaCredential makes one usage read for a credential and reports whether it stored a reading
+func (m *Manager) pollQuotaCredential(ctx context.Context, id string, r *affinityRuntime) QuotaRefresh {
 	if ctx.Err() != nil {
-		return
+		return QuotaRefreshSkipped
 	}
 	m.affinityMu.Lock()
 	if r.polling[id] {
 		m.affinityMu.Unlock()
-		return
+		return QuotaRefreshSkipped
 	}
 	if r.pollBackoff[id].until.After(r.now()) {
 		m.affinityMu.Unlock()
-		return
+		return QuotaRefreshSkipped
 	}
 	r.polling[id] = true
 	m.affinityMu.Unlock()
@@ -761,28 +766,32 @@ func (m *Manager) pollQuotaCredential(ctx context.Context, id string, r *affinit
 	select {
 	case r.pollSlots <- struct{}{}:
 	case <-ctx.Done():
-		return
+		return QuotaRefreshSkipped
 	}
 	defer func() { <-r.pollSlots }()
 	if ctx.Err() != nil {
-		return
+		return QuotaRefreshSkipped
 	}
 	a, ok := m.GetByID(id)
 	if !ok || a.Disabled || a.Status == StatusDisabled {
-		return
+		return QuotaRefreshSkipped
 	}
 	lease, err := m.quotaLeaseForSnapshot(a)
 	if err != nil {
 		m.noteQuotaPollSkipped(r, id, "credential check", err)
-		return
+		// only some providers have a usage endpoint, so a refused route is not a failed read
+		if reason, ok := errors.AsType[*affinity.Error](err); ok && reason.Reason() == affinity.RouteUnsupported {
+			return QuotaRefreshSkipped
+		}
+		return QuotaRefreshFailed
 	}
 	e, ok := m.Executor(a.Provider)
 	if !ok {
-		return
+		return QuotaRefreshSkipped
 	}
 	authority, local := e.(exec.LocalExecutionAuthority)
 	if !local || authority.LocalBuiltinProvider() != a.Provider || m.HomeEnabled() || m.hasPluginScheduler() {
-		return
+		return QuotaRefreshSkipped
 	}
 	ctx = exec.WithCredentialFence(ctx, func(request *http.Request) error {
 		currentAuth, ok := m.GetByID(id)
@@ -806,17 +815,27 @@ func (m *Manager) pollQuotaCredential(ctx context.Context, id string, r *affinit
 		delete(r.pollBackoff, id)
 		m.affinityMu.Unlock()
 		m.noteQuotaPollRecovered(r, id)
-		m.ObserveQuota(lease, s)
-		return
+		stored := m.ObserveQuota(lease, s)
+		// header readings newer than this read can leave it no window to replace, but it still
+		// sets the reset baseline while it belongs to the current credential
+		if current, errLease := m.QuotaLease(id); errLease != nil || current != lease {
+			return QuotaRefreshFailed
+		}
+		m.clearCooldownsAfterReset(ctx, id, m.swapPollReading(id, lease.Credential(), s), s)
+		if !stored {
+			return QuotaRefreshFailed
+		}
+		return QuotaRefreshRecorded
 	}
 	var limited *runtimequota.RateLimitedError
 	if errors.As(err, &limited) {
 		m.backOffQuotaPoll(r, id, limited.RetryAfter)
-		return
+		return QuotaRefreshFailed
 	}
 	if ctx.Err() == nil {
 		m.noteQuotaPollSkipped(r, id, "usage read", err)
 	}
+	return QuotaRefreshFailed
 }
 
 // noteQuotaPollSkipped warns once per credential and failure state; a credential whose

@@ -172,6 +172,7 @@ retain the corresponding business operation's fields.
 | `/requests/api-call` | POST | Make an authenticated upstream call. |
 | `/routing/cooldown/reset` | POST | Clear credential cooldown. |
 | `/routing/session-affinity` | DELETE | Release session-affinity bindings for one `session_id` or one credential (`auth_index` / `name`). |
+| `/routing/cooldown/clear` | POST | Clear cooldowns and cached quota readings for one credential or all of them, then read usage again. See [Clear cooldowns](#clear-cooldowns). |
 | `/routing/model-definitions/<channel>` | GET | Get model definitions. |
 | `/quota/history` | GET | Get recorded quota-aware chat affinity history. |
 | `/observability/logs` | GET, DELETE | Read or clear application logs. |
@@ -200,6 +201,25 @@ retain the corresponding business operation's fields.
 | `/plugins/store` | GET | List the plugin store (supports optional `?refresh=true` to bypass cached release checks). |
 | `/plugins/store/<id>/install` | POST | Install or update a plugin. |
 | `/plugins/<id>/quota` | GET, POST, DELETE | Read, fetch, or reset plugin quota. |
+
+### Clear cooldowns
+
+`POST /v8/management/routing/cooldown/clear` clears cached rate-limit state: each credential's cooldowns, its quota readings, and any backoff on its usage reads. Use it after an account's limits are reset upstream, when you don't want to wait for the next usage poll. Send `{"auth_index": "<index>"}` for one credential or `{"all": true}` for every credential. Sending both or neither returns 400, and an unknown `auth_index` returns 404.
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $MANAGEMENT_KEY" -H 'Content-Type: application/json' \
+  -d '{"all": true}' "http://<host>:8317/v8/management/routing/cooldown/clear"
+```
+
+With `routing.quota-aware-chat-affinity` configured, the server reads each cleared OAuth credential's usage again before it responds. These reads share the poller's `poll-concurrency` limit. Each entry in `credentials` has `auth_index`, `name` (the auth file), `provider`, `models` (the model states that were cleared), and `quota_refresh`:
+
+| `quota_refresh` | Meaning |
+| --- | --- |
+| `recorded` | A fresh usage reading was stored. |
+| `failed` | The usage read failed, including a 429 from the usage endpoint, which starts the usual poll backoff. The cooldown is still cleared. |
+| `skipped` | No usage read was made: quota polling is off, the credential has no usage endpoint, or a read was already in progress. |
+
+A credential that is still limited upstream gets a new cooldown from its next failed request. `/routing/cooldown/reset` clears the same cooldowns for one credential but leaves quota readings in place and doesn't read usage.
 
 ### Prompt cache usage
 
