@@ -175,7 +175,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 		return codexClientModelPriority(result[i]) < codexClientModelPriority(result[j])
 	})
 
-	return result
+	return fitForkCodexCatalog(result, clientVersion)
 }
 
 func maxCodexClientTemplatePriority(templates map[string]map[string]any) int {
