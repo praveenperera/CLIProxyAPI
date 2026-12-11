@@ -63,8 +63,8 @@ func CodexClientPersistentTemplate(slug string) (CodexPersistentTemplate, bool) 
 	return modelsCatalogStore.codex.PersistentTemplate(slug)
 }
 
-// loadCodexClientModelsFromBytes reports whether registered Codex models need refreshing.
-func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
+// storeCodexClientModelsFromBytes reports whether registered Codex models need refreshing.
+func storeCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
 	client, err := modelcatalog.ParseCodexClientModels(data)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", source, err)

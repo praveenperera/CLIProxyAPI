@@ -8,8 +8,23 @@ This fork tracks the latest release of [router-for-me/CLIProxyAPI](https://githu
 - Same-account retries for brief upstream errors (`routing.transient-retries`)
 - Quota history and per-session prompt cache usage reports in the v8 management API ([docs/management-api-v8.md](docs/management-api-v8.md))
 - Chat history capture to ClickHouse, storing each message once ([docs/chat-history.md](docs/chat-history.md))
+- Automatic Codex model discovery and local model files, with no restart or rebuild
 
 The fork is kept as a short stack of commits on top of upstream and rebased, not merged, so the fork's changes stay readable as one diff against upstream.
+
+## Add models without a rebuild
+
+The proxy checks OpenAI at startup, every 10 minutes, after account changes, and on a management catalog refresh. It tries active Codex OAuth accounts, starting with Pro. It adds missing entries to Codex Team, Plus, Pro, and the Codex client catalog. Each catalog keeps its own upstream definitions. A failed check keeps the last good list. Without an active account, the proxy uses the remote or embedded catalogs and local files. `--local-model` skips the OpenAI check.
+
+Put `*.json` files in `extra-models` next to `config.yaml`, or set `CLIPROXY_EXTRA_MODELS_DIR`. The proxy checks for changes every three seconds. Files apply in name order. The last entry for an ID replaces the full definition. Remove the file to restore the previous definition.
+
+Use provider or tier keys from `models.json` (`grok` also works for `xai`). For example:
+
+```json
+{"claude":[{"id":"claude-example","object":"model","owned_by":"anthropic","type":"claude","display_name":"Claude Example"}]}
+```
+
+For Codex, you can instead save one complete object from the `models` array in `~/.codex/models_cache.json` as a file. This adds the model to all three paid tiers and the Codex client catalog. To change only one tier, use an array under `codex-team`, `codex-plus`, or `codex-pro`. Local files do not grant account access to a model.
 
 ## Keep upstream files nearly untouched
 
