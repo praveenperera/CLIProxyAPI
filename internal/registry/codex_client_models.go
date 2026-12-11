@@ -84,7 +84,7 @@ func CodexClientModelThinkingLevels(slug string) []string {
 	return append([]string(nil), levels...)
 }
 
-func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
+func storeCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
 	responsesLiteMap, thinkingLevelsMap, err := parseAndValidateCodexClientModelsJSON(data)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", source, err)

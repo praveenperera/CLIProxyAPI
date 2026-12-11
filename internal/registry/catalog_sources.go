@@ -313,6 +313,7 @@ func readCatalogSource(ctx context.Context, source string) ([]byte, error) {
 		if errRequest != nil {
 			return nil, errRequest
 		}
+		applyForkCatalogHeaders(req, client)
 		resp, errDo := client.Do(req)
 		if errDo != nil {
 			return nil, errDo
@@ -322,7 +323,7 @@ func readCatalogSource(ctx context.Context, source string) ([]byte, error) {
 			if errClose := reader.Close(); errClose != nil {
 				log.Debug("catalog response close failed")
 			}
-			return nil, fmt.Errorf("catalog HTTP status %d", resp.StatusCode)
+			return nil, forkCatalogStatus(resp.StatusCode)
 		}
 	}
 	defer func() {
@@ -390,6 +391,7 @@ func publishCatalogBytes(data []byte) ([]string, error) {
 	if errValidate := validateModelsCatalog(&parsed); errValidate != nil {
 		return nil, errValidate
 	}
+	defer forkModels.prepareStatic(&parsed)()
 	old := getModels()
 	if len(parsed.Meta) == 0 && old != nil {
 		parsed.Meta = old.Meta
@@ -575,6 +577,7 @@ func RefreshModelCatalogsWithPolicyAndProxy(ctx context.Context, fallbackSources
 			ChangedProviders: []string{},
 		}, errValidate
 	}
+	RequestForkModelRefresh()
 	catalogRuntime.Lock()
 	local := catalogRuntime.local
 	runtimeActive := catalogRuntime.ctx != nil && catalogRuntime.ctx.Err() == nil
