@@ -156,7 +156,7 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 			}
 			body = `{"data":[{"id":"grok-custom"}]}`
 		case "Bearer cli":
-			body = `{"data":[{"id":"grok-cli-only"},{"id":"grok-shared","supports_reasoning_effort":true,"reasoning_efforts":[{"value":"high"}]}]}`
+			body = `{"data":[{"id":"grok-cli-only"},{"id":"grok-shared","supports_reasoning_effort":true,"reasoning_efforts":[{"value":"none"},{"value":"high"}]}]}`
 		case "Bearer api":
 			body = `{"data":[{"id":"grok-api-only"},{"id":"grok-shared"},{"id":"grok-disabled","supports_reasoning_effort":false}]}`
 		}

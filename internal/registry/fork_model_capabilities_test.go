@@ -62,3 +62,18 @@ func TestForkXAIModalityFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestForkXAIPreservesNoneAndMinimalEffort(t *testing.T) {
+	cli := forkAccount(XAIChatProxy, "cli", forkCLIBase)
+	api := forkAccount(XAIOAuth, "api", forkAPIBase)
+	parsed := parseForkXAIModel([]byte(`{"id":"grok-flex","supports_reasoning_effort":true,"reasoning_efforts":[{"value":"none"},{"value":"minimal"},{"value":"low"},{"value":"high"}]}`))
+	if parsed == nil || parsed.Thinking == nil || !parsed.Thinking.ZeroAllowed || !slices.Equal(parsed.Thinking.Levels, []string{"none", "minimal", "low", "high"}) {
+		t.Fatalf("unexpected parsed thinking %+v", parsed)
+	}
+	other := parseForkXAIModel([]byte(`{"id":"grok-flex","supports_reasoning_effort":true,"reasoning_efforts":[{"value":"medium"}]}`))
+	catalogs := forkCatalogs{accounts: map[string]forkProviderModels{"xai": {{cli.Route, []*ModelInfo{parsed}}, {api.Route, []*ModelInfo{other}}}}}
+	merged := findStaticModel(catalogs.staticSnapshot().XAI, "grok-flex")
+	if merged == nil || merged.Thinking == nil || !merged.Thinking.ZeroAllowed || !slices.Equal(merged.Thinking.Levels, []string{"none", "minimal", "low", "medium", "high"}) {
+		t.Fatalf("unexpected merged thinking %+v", merged)
+	}
+}

@@ -78,7 +78,7 @@ func mergeForkCapabilities(dst, src *ModelInfo) {
 	a.ZeroAllowed = a.ZeroAllowed || b.ZeroAllowed
 	levels := forkUnion(a.Levels, b.Levels)
 	a.Levels = nil
-	for _, level := range forkEffortLevels {
+	for _, level := range forkAllEffortLevels {
 		if slices.Contains(levels, level) {
 			a.Levels = append(a.Levels, level)
 		}

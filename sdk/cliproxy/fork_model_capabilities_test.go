@@ -37,6 +37,7 @@ func checkForkRequestCapabilities(t *testing.T, s *Service) {
 	const adaptive = `{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`
 	const budget = `{"thinking":{"type":"enabled","budget_tokens":2048}}`
 	const reasoning = `{"reasoning":{"effort":"high"}}`
+	const noReasoning = `{"reasoning":{"effort":"none"}}`
 	for _, test := range []struct {
 		account, model, body, path, want string
 		rich                             bool
@@ -46,6 +47,7 @@ func checkForkRequestCapabilities(t *testing.T, s *Service) {
 		{"fork-gateway", "claude-opus-9", budget, "thinking.budget_tokens", "2048", false},
 		{"fork-gateway", "claude-disabled", budget, "thinking", "", false},
 		{"fork-cli", "grok-shared", reasoning, "reasoning.effort", "high", true},
+		{"fork-cli", "grok-shared", noReasoning, "reasoning.effort", "none", true},
 		{"fork-api", "grok-shared", reasoning, "reasoning.effort", "high", false},
 		{"fork-api", "grok-api-only", reasoning, "reasoning.effort", "high", false},
 		{"fork-api", "grok-disabled", reasoning, "reasoning.effort", "", false},

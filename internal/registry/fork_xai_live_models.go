@@ -121,14 +121,17 @@ func parseForkXAIModel(raw []byte) *ModelInfo {
 	if entry.Reasoning == nil || *entry.Reasoning {
 		var levels []string
 		for _, effort := range entry.Efforts {
-			levels = append(levels, cmp.Or(effort.Value, effort.ID))
+			levels = append(levels, strings.ToLower(strings.TrimSpace(cmp.Or(effort.Value, effort.ID))))
 		}
-		for _, level := range forkEffortLevels {
+		for _, level := range forkAllEffortLevels {
 			if slices.Contains(levels, level) {
 				if info.Thinking == nil {
 					info.Thinking = &ThinkingSupport{}
 				}
 				info.Thinking.Levels = append(info.Thinking.Levels, level)
+				if level == "none" {
+					info.Thinking.ZeroAllowed = true
+				}
 			}
 		}
 		info.UserDefined = info.Thinking == nil

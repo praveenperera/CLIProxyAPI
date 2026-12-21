@@ -145,6 +145,7 @@ func readForkCatalog(ctx context.Context, proxy string, request forkCatalogReque
 }
 
 var forkEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+var forkAllEffortLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 type forkCatalogPage struct {
 	Data    []json.RawMessage `json:"data"`
