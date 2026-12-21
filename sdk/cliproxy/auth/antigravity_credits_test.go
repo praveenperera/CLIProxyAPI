@@ -450,7 +450,7 @@ func TestAntigravityCreditsAnthropicAliasModels(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 	t.Cleanup(func() {
-		SetAntigravityCreditsHintForAuth(auth, AntigravityCreditsHint{})
+		EvictAntigravityCreditsHint(auth.ID)
 	})
 
 	for _, model := range []string{"claude-sonnet-5-5", "fable-1-high", "opus-4-6", "sonnet-4-6", "haiku-4-5", "anthropic/custom"} {
