@@ -68,13 +68,7 @@ func (catalogs *forkCatalogs) staticSnapshot() staticModelsJSON {
 	sections := forkSections(&data)
 	for provider, accounts := range catalogs.accounts {
 		tier := sections[provider]
-		var live []*ModelInfo
-		for _, account := range accounts {
-			if account.route.official() {
-				live = append(live, account.models...)
-			}
-		}
-		*tier = addForkModels(*tier, live)
+		*tier = addForkModels(*tier, accounts.officialModels())
 	}
 	// apply media defaults before local definitions, including for static lookups
 	data.XAI = WithXAIBuiltins(data.XAI)

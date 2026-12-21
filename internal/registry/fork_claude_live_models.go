@@ -76,7 +76,7 @@ type forkClaudeModel struct {
 			Search *forkCapability `json:"web_search"`
 		} `json:"server_tools"`
 		Thinking struct {
-			Supported bool                      `json:"supported"`
+			Supported *bool                     `json:"supported"`
 			Types     map[string]forkCapability `json:"types"`
 		} `json:"thinking"`
 		Effort struct {
@@ -107,7 +107,9 @@ func parseForkClaudeModel(raw []byte) *ModelInfo {
 	if search := caps.ServerTools.Search; search != nil {
 		info.NativeCapabilities = &NativeCapabilities{WebSearch: &search.Supported}
 	}
-	if caps.Thinking.Supported {
+	// unreported support uses the thinking pipeline's pass-through path
+	info.UserDefined = caps.Thinking.Supported == nil
+	if caps.Thinking.Supported != nil && *caps.Thinking.Supported {
 		types := caps.Thinking.Types
 		disabled, between := types["disabled"].Supported, types["between_tools"].Supported
 		thinking := &ThinkingSupport{DynamicAllowed: types["adaptive"].Supported, ZeroAllowed: disabled || between, BetweenToolsAllowed: between}

@@ -78,7 +78,7 @@ func TestForkLiveModelsAcrossRefresh(t *testing.T) {
 	})
 	var changed []string
 	SetModelRefreshCallback(func(providers []string) { changed = providers })
-	refreshForkCodex(t.Context(), []CodexCatalogAccount{{AccessToken: "unavailable"}, {AccessToken: "sample", AccountID: "account"}})
+	refreshForkCodex(t.Context(), CodexCatalogSources{Ready: []CodexCatalogAccount{{AccessToken: "unavailable"}, {AccessToken: "sample", AccountID: "account"}}})
 	if !slices.Contains(changed, "codex") {
 		t.Fatalf("no Codex registration update: %v", changed)
 	}
@@ -152,12 +152,12 @@ func TestForkLiveFailureKeepsLastCatalogUntilAccountRemoval(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
 		})
-		refreshForkCodex(t.Context(), accounts)
+		refreshForkCodex(t.Context(), CodexCatalogSources{Ready: accounts})
 		if !CodexClientModelUsesResponsesLite("test-next") || findStaticModel(GetCodexProModels(), "test-next") == nil {
 			t.Fatal("transient failure evicted discovered models")
 		}
 	}
-	refreshForkCodex(t.Context(), nil)
+	refreshForkCodex(t.Context(), CodexCatalogSources{})
 	if !bytes.Equal(GetCodexClientModelsJSON(), base) || findStaticModel(GetCodexProModels(), "test-next") != nil {
 		t.Fatal("account removal did not restore base catalogs")
 	}
@@ -189,7 +189,7 @@ func TestForkDropInReloadAndFallback(t *testing.T) {
 		return nil, errors.New("sample secret")
 	})
 	for _, accounts := range [][]CodexCatalogAccount{nil, {{AccessToken: "sample"}}} {
-		refreshForkCodex(t.Context(), accounts)
+		refreshForkCodex(t.Context(), CodexCatalogSources{Ready: accounts})
 		if !CodexClientModelUsesResponsesLite("test-next") || findStaticModel(GetCodexTeamModels(), "test-next") == nil || len(GetClaudeModels()) < 2 {
 			t.Fatal("unavailable live catalog removed file or base models")
 		}

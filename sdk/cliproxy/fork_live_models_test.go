@@ -84,11 +84,12 @@ func (f forkTransport) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	t.Setenv("CLIPROXY_EXTRA_MODELS_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
 	s := &Service{cfg: &config.Config{}, coreManager: coreauth.NewManager(nil, nil, nil)}
 	s.cfg.ForceModelPrefix = true
 	s.cfg.ClaudeKey = []config.ClaudeKey{{
 		APIKey:         "key",
-		Models:         []config.ClaudeModel{{Name: "one", Alias: "allowed"}, {Name: "two", Alias: "blocked"}},
+		Models:         []config.ClaudeModel{{Name: "claude-opus-9", Alias: "allowed"}, {Name: "two", Alias: "blocked"}},
 		ExcludedModels: []string{"blocked"},
 	}}
 	s.cfg.XAIKey = []config.XAIKey{{
@@ -96,17 +97,20 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		Models:         []config.XAIModel{{Name: "grok-one", Alias: "grok-allowed"}, {Name: "grok-two", Alias: "grok-blocked"}},
 		ExcludedModels: []string{"grok-blocked"},
 	}}
+	s.coreManager.SetConfig(s.cfg)
 	before := modelconfig.ResolveModelInfo("gpt-6.3-astra", "codex", nil)
 	if before.Thinking == nil || before.ContextLength == 0 {
 		t.Fatal("missing Codex baseline")
 	}
 	reg := GlobalModelRegistry()
 	for _, a := range []*coreauth.Auth{
-		{ID: "fork-max", Provider: "claude", Prefix: "avencera", Metadata: map[string]any{"access_token": "max"}},
+		{ID: "fork-codex", Provider: "codex", Attributes: map[string]string{"plan_type": "pro"}, Metadata: map[string]any{"access_token": "codex"}},
+		{ID: "fork-official", Provider: "claude", Metadata: map[string]any{"access_token": "official"}},
+		{ID: "fork-max", Provider: "claude", Prefix: "avencera", Attributes: map[string]string{"header:Anthropic-Beta": "context-1m-2025-08-07", "header:Accept-Encoding": "br", "header:Anthropic-Version": "wrong", "header:X-Extra": "kept"}, Metadata: map[string]any{"access_token": "max"}},
 		{ID: "fork-pro", Provider: "claude", Prefix: "gmail", Metadata: map[string]any{"access_token": "pro"}},
 		{ID: "fork-cli", Provider: "xai", Metadata: map[string]any{"access_token": "cli", "auth_kind": "oauth"}},
 		{ID: "fork-api", Provider: "xai", Metadata: map[string]any{"access_token": "api", "auth_kind": "oauth", "using_api": true}},
-		{ID: "fork-ck", Provider: "claude", Attributes: map[string]string{"api_key": "key"}},
+		{ID: "fork-ck", Provider: "claude", Attributes: map[string]string{"api_key": "key", coreauth.AttributeSource: "config:claude[0]"}},
 		{ID: "fork-xk", Provider: "xai", Attributes: map[string]string{"api_key": "xkey"}},
 		{ID: "fork-gateway", Provider: "claude", Attributes: map[string]string{"base_url": "https://gateway.example", "header:X-Gateway": "claude", "header:Host": "wrong.example"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "gateway"}},
 		{ID: "fork-custom", Provider: "xai", Attributes: map[string]string{"base_url": "https://custom.example/v1", "header:X-Gateway": "xai"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "custom"}},
@@ -122,22 +126,24 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
 		body := `{"data":[{"id":"ignored"}]}`
 		switch r.Header.Get("Authorization") {
-		case "Bearer max", "Bearer pro":
+		case "Bearer codex":
+			body = `{"models":[{"slug":"fork-next","display_name":"Next","description":"New model","visibility":"list","priority":1,"context_window":300000,"max_context_window":300000,"base_instructions":"instructions","supported_reasoning_levels":[{"effort":"high"}],"default_reasoning_level":"high","input_modalities":["text"]}]}`
+		case "Bearer max", "Bearer pro", "Bearer official":
 			t.Error("OAuth bypassed the Claude transport")
 		case "Bearer gateway":
 			if r.URL.Host != "gateway.example" || r.Host != "gateway.example" || r.Header.Get("Host") != "" || r.Header.Get("X-Gateway") != "claude" || r.Header.Get("X-Api-Key") != "" {
 				t.Error("wrong Claude gateway headers")
 			}
-			body = `{"data":[{"id":"gpt-6.3-astra"},{"id":"claude-gateway"}]}`
+			body = `{"data":[{"id":"gpt-6.3-astra"},{"id":"claude-gateway"},{"id":"claude-opus-9"},{"id":"claude-disabled","capabilities":{"thinking":{"supported":false}}}]}`
 		case "Bearer custom":
 			if r.URL.Host != "custom.example" || r.Header.Get("X-Gateway") != "xai" {
 				t.Error("wrong xAI gateway headers")
 			}
 			body = `{"data":[{"id":"grok-custom"}]}`
 		case "Bearer cli":
-			body = `{"data":[{"id":"grok-cli-only"}]}`
+			body = `{"data":[{"id":"grok-cli-only"},{"id":"grok-shared","supports_reasoning_effort":true,"reasoning_efforts":[{"value":"high"}]}]}`
 		case "Bearer api":
-			body = `{"data":[{"id":"grok-api-only"}]}`
+			body = `{"data":[{"id":"grok-api-only"},{"id":"grok-shared"},{"id":"grok-disabled","supports_reasoning_effort":false}]}`
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
@@ -147,7 +153,13 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	oauth := forkTransport(func(r *http.Request) (*http.Response, error) {
 		oauthCalls.Add(1)
 		body := `{"data":[{"id":"claude-new"}]}`
+		if r.Header.Get("Authorization") == "Bearer official" {
+			body = `{"data":[{"id":"claude-opus-9","capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}},"effort":{"supported":true,"high":{"supported":true}}}}]}`
+		}
 		if r.Header.Get("Authorization") == "Bearer max" {
+			if r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20" || r.Header.Get("Anthropic-Version") != "2023-06-01" || r.Header.Get("Accept-Encoding") != "" || r.Header.Get("X-Extra") != "kept" {
+				t.Error("account headers changed Claude protocol or transport negotiation")
+			}
 			body = `{"data":[{"id":"claude-new"},{"id":"claude-max-only"},{"id":"claude-opus-5"}]}`
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -159,7 +171,11 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	started := make(chan string, 16)
 	go func() {
 		defer close(stopped)
-		registry.RunForkModels(ctx, "", func() []registry.CodexCatalogAccount { started <- "codex"; return nil }, func(provider string) []registry.CatalogAccount {
+		registry.RunForkModels(ctx, "", func() registry.CodexCatalogSources {
+			sources := s.forkCodexAccounts()
+			started <- "codex"
+			return sources
+		}, func(provider string) []registry.CatalogAccount {
 			var accounts []registry.CatalogAccount
 			if !removed.Load() {
 				accounts = s.forkCatalogAccounts(provider)
@@ -194,6 +210,8 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 			t.Errorf("%s support for %s, want %t", id, model, want)
 		}
 	}
+	check("fork-codex", "fork-next", true)
+	checkForkRequestCapabilities(t, s)
 	check("fork-max", "avencera/claude-new", true)
 	check("fork-pro", "gmail/claude-new", true)
 	check("fork-max", "avencera/claude-max-only", true)
@@ -228,7 +246,7 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	}
 	check("fork-pro", "gmail/claude-opus-5", false)
 	for _, state := range []string{"error", "unavailable", "expired", "disabled"} {
-		for _, id := range []string{"fork-max", "fork-cli"} {
+		for _, id := range []string{"fork-max", "fork-cli", "fork-codex"} {
 			updated, ok, err := s.coreManager.Modify(t.Context(), id, 0, func(a *coreauth.Auth) error {
 				a.Status = coreauth.StatusActive
 				a.Unavailable = state == "unavailable"
@@ -250,6 +268,12 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		for range 2 {
 			registry.RequestForkModelRefresh()
 			await()
+		}
+		if found := slices.ContainsFunc(registry.GetCodexProModels(), func(m *registry.ModelInfo) bool { return m.ID == "fork-next" }); found != (state != "disabled") {
+			t.Fatalf("%s: wrong Codex catalog", state)
+		}
+		if sources := s.forkCodexAccounts(); len(sources.Ready) != 0 || (sources.Paused == 1) != (state != "disabled") {
+			t.Fatalf("%s: wrong Codex fetch eligibility", state)
 		}
 		check("fork-max", "avencera/claude-max-only", state != "disabled")
 		check("fork-cli", "grok-cli-only", state != "disabled")

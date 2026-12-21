@@ -8,14 +8,16 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-func (s *Service) forkCodexAccounts() []registry.CodexCatalogAccount {
+func (s *Service) forkCodexAccounts() registry.CodexCatalogSources {
+	var sources registry.CodexCatalogSources
 	var pro, paid, other, free []registry.CodexCatalogAccount
 	for _, account := range s.forkEnabledAccounts("codex") {
-		if !forkCanFetch(account) || account.AuthKind() != coreauth.AuthKindOAuth {
+		if account.AuthKind() != coreauth.AuthKindOAuth {
 			continue
 		}
 		access, _ := account.Metadata["access_token"].(string)
-		if strings.TrimSpace(access) == "" {
+		if !forkCanFetch(account) || strings.TrimSpace(access) == "" {
+			sources.Paused++
 			continue
 		}
 		accountID, _ := account.Metadata["account_id"].(string)
@@ -35,5 +37,6 @@ func (s *Service) forkCodexAccounts() []registry.CodexCatalogAccount {
 			other = append(other, candidate)
 		}
 	}
-	return slices.Concat(pro, paid, other, free)
+	sources.Ready = slices.Concat(pro, paid, other, free)
+	return sources
 }

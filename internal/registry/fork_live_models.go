@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -100,8 +101,17 @@ func (a CatalogAccount) read(ctx context.Context, path string, headers http.Head
 	default:
 		return nil, errors.New("unknown catalog mode")
 	}
-	for key, values := range a.Headers {
-		headers[key] = values
+	if a.Route.Mode == ClaudeOAuth || a.Route.Mode == ClaudeKey {
+		// the official protocol and transport own beta and compression negotiation
+		custom := make(http.Header)
+		for key, values := range a.Headers {
+			custom[http.CanonicalHeaderKey(key)] = values
+		}
+		custom.Del("Accept-Encoding")
+		maps.Copy(custom, headers)
+		headers = custom
+	} else {
+		maps.Copy(headers, a.Headers)
 	}
 	return readForkCatalog(ctx, a.ProxyURL, forkCatalogRequest{endpoint: base.String() + path, headers: headers, transport: a.Transport})
 }
@@ -195,7 +205,7 @@ func refreshForkProvider(ctx context.Context, provider string, accounts []Catalo
 			case "claude":
 				fetched, err = fetchForkClaudeModels(ctx, account)
 			case "xai":
-				fetched, err = fetchForkXAIModels(ctx, account)
+				fetched, err = fetchForkXAIModels(ctx, account, models)
 			}
 			if ctx.Err() != nil {
 				return
@@ -246,7 +256,7 @@ func RequestForkModelRefresh() {
 }
 
 // RunForkModels tracks local files and independently refreshes each provider
-func RunForkModels(ctx context.Context, configPath string, codex func() []CodexCatalogAccount, accounts func(string) []CatalogAccount) {
+func RunForkModels(ctx context.Context, configPath string, codex func() CodexCatalogSources, accounts func(string) []CatalogAccount) {
 	dir := forkDirectory{path: os.Getenv("CLIPROXY_EXTRA_MODELS_DIR")}
 	if dir.path == "" {
 		dir.path = filepath.Join(filepath.Dir(configPath), "extra-models")

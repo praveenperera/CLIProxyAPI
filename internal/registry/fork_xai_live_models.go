@@ -11,7 +11,7 @@ import (
 	"github.com/MoeForge/moego/json"
 )
 
-func fetchForkXAIModels(ctx context.Context, a CatalogAccount) ([]*ModelInfo, error) {
+func fetchForkXAIModels(ctx context.Context, a CatalogAccount, previous []*ModelInfo) ([]*ModelInfo, error) {
 	headers := make(http.Header)
 	headers.Set("User-Agent", "xai-grok-workspace/"+a.ClientVersion)
 	headers.Set("Authorization", "Bearer "+a.Token)
@@ -38,6 +38,19 @@ func fetchForkXAIModels(ctx context.Context, a CatalogAccount) ([]*ModelInfo, er
 		// the API lists modalities separately and may omit non-language models
 		if extra, errExtra := a.read(ctx, "/language-models", headers); errExtra == nil {
 			applyForkXAIModalities(models, extra)
+		}
+	}
+	for _, model := range models {
+		// the optional endpoint may fail or return a partial list
+		fallback := forkXAIModalities{Input: []string{"text"}, Output: []string{"text"}}
+		if prior := findStaticModel(previous, model.ID); prior != nil {
+			fallback = forkXAIModalities{Input: prior.SupportedInputModalities, Output: prior.SupportedOutputModalities}
+		}
+		if len(model.SupportedInputModalities) == 0 {
+			model.SupportedInputModalities = fallback.Input
+		}
+		if len(model.SupportedOutputModalities) == 0 {
+			model.SupportedOutputModalities = fallback.Output
 		}
 	}
 	return models, nil
@@ -85,7 +98,7 @@ func parseForkXAIModel(raw []byte) *ModelInfo {
 		ContextWindow int    `json:"context_window"`
 		MaxTokens     int    `json:"max_completion_tokens"`
 		Search        *bool  `json:"supports_backend_search"`
-		Reasoning     bool   `json:"supports_reasoning_effort"`
+		Reasoning     *bool  `json:"supports_reasoning_effort"`
 		Efforts       []struct {
 			ID    string `json:"id"`
 			Value string `json:"value"`
@@ -100,13 +113,12 @@ func parseForkXAIModel(raw []byte) *ModelInfo {
 		ID: id, Name: id, Object: "model", Type: "xai", OwnedBy: "xai",
 		DisplayName: cmp.Or(entry.DisplayName, entry.Name, id), Description: entry.Description, Created: entry.Created,
 		ContextLength: cmp.Or(entry.ContextLength, entry.ContextWindow), MaxCompletionTokens: entry.MaxTokens,
-		SupportedInputModalities: []string{"text"}, SupportedOutputModalities: []string{"text"},
 	}
 	entry.apply(info)
 	if entry.Search != nil {
 		info.NativeCapabilities = &NativeCapabilities{WebSearch: entry.Search}
 	}
-	if entry.Reasoning {
+	if entry.Reasoning == nil || *entry.Reasoning {
 		var levels []string
 		for _, effort := range entry.Efforts {
 			levels = append(levels, cmp.Or(effort.Value, effort.ID))
@@ -119,6 +131,7 @@ func parseForkXAIModel(raw []byte) *ModelInfo {
 				info.Thinking.Levels = append(info.Thinking.Levels, level)
 			}
 		}
+		info.UserDefined = info.Thinking == nil
 	}
 	return info
 }

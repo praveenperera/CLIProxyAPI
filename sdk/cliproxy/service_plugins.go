@@ -368,6 +368,7 @@ func (s *Service) registerModelRefreshCallback() {
 			return
 		}
 
+		s.coreManager.RefreshAPIKeyModelAlias()
 		providerSet := make(map[string]bool, len(changedProviders))
 		for _, p := range changedProviders {
 			norm := strings.ToLower(strings.TrimSpace(p))

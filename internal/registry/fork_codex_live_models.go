@@ -34,6 +34,12 @@ func forkCodexVersion() string {
 	return "0.177.1"
 }
 
+// CodexCatalogSources keeps the shared catalog while all enabled sessions are paused
+type CodexCatalogSources struct {
+	Ready  []CodexCatalogAccount
+	Paused int
+}
+
 // CodexCatalogAccount supplies the current OAuth session for the native model catalog
 type CodexCatalogAccount struct {
 	AccessToken string
@@ -82,8 +88,9 @@ func fetchForkCodexModels(ctx context.Context, account *CodexCatalogAccount) ([]
 	return models, nil
 }
 
-func refreshForkCodex(ctx context.Context, accounts []CodexCatalogAccount) {
-	if len(accounts) == 0 {
+func refreshForkCodex(ctx context.Context, sources CodexCatalogSources) {
+	accounts := sources.Ready
+	if len(accounts) == 0 && sources.Paused == 0 {
 		log.Warn("no active Codex OAuth account; using base and extra models")
 		forkModels.update(func() { forkModels.live = nil })
 		return

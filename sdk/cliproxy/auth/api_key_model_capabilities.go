@@ -211,7 +211,7 @@ func attachResolvedAPIKeyModelInfo(routing *apiKeyModelRoutingSnapshot, req clip
 	}
 	metadataKey := resolvedAPIKeyModelInfoMetadataKey
 	if !ok {
-		modelInfo, ok = lookupCodexOAuthModelCapability(auth, upstreamModel)
+		modelInfo, ok = lookupForkAccountModelCapability(auth, routeModel, upstreamModel)
 		metadataKey = resolvedCodexOAuthModelInfoMetadataKey
 	}
 	if !ok {

@@ -267,7 +267,7 @@ func TestForkCatalogPrecedenceAndIsolation(t *testing.T) {
 	refresh := func() {
 		refreshForkProvider(t.Context(), "claude", []CatalogAccount{claude, pro})
 		refreshForkProvider(t.Context(), "xai", []CatalogAccount{xai})
-		refreshForkCodex(t.Context(), codex)
+		refreshForkCodex(t.Context(), CodexCatalogSources{Ready: codex})
 	}
 	check := func(known, newName, codexName string) {
 		t.Helper()
@@ -368,7 +368,7 @@ func TestForkRefreshLifecycle(t *testing.T) {
 			defer cancel()
 			var codex, claude, xai atomic.Int32
 			release := make(chan struct{})
-			go RunForkModels(ctx, "", func() []CodexCatalogAccount { codex.Add(1); return nil }, func(provider string) []CatalogAccount {
+			go RunForkModels(ctx, "", func() CodexCatalogSources { codex.Add(1); return CodexCatalogSources{} }, func(provider string) []CatalogAccount {
 				if provider == "claude" {
 					claude.Add(1)
 					select {
