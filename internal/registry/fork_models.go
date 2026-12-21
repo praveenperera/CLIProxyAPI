@@ -35,14 +35,32 @@ type forkCatalogs struct {
 
 var forkModels forkCatalogs
 
-func (catalogs *forkCatalogs) prepareStatic(parsed *staticModelsJSON) func() {
+// a live entry can hide a base change from the combined catalog while an
+// account without a live list still depends on that base entry
+func forkBaseChanges(old, next staticModelsJSON) []string {
+	var changed []string
+	if !reflect.DeepEqual(old.Claude, next.Claude) {
+		changed = append(changed, "claude")
+	}
+	if !reflect.DeepEqual(old.XAI, next.XAI) {
+		changed = append(changed, "xai")
+	}
+	return changed
+}
+
+func (catalogs *forkCatalogs) prepareStatic(parsed *staticModelsJSON, changed *[]string) func() {
 	catalogs.mu.Lock()
 	if len(parsed.Meta) == 0 {
 		parsed.Meta = catalogs.base.Meta
 	}
+	baseChanges := forkBaseChanges(catalogs.base, *parsed)
 	catalogs.base = *parsed
 	*parsed = catalogs.staticSnapshot()
-	return catalogs.mu.Unlock
+	return func() {
+		catalogs.mu.Unlock()
+		// let the updater notify once, after it releases its own publication lock
+		*changed = mergeProviderNames(*changed, baseChanges)
+	}
 }
 
 func forkSections(data *staticModelsJSON) map[string]*[]*ModelInfo {
@@ -147,13 +165,13 @@ func (catalogs *forkCatalogs) publishClient(base []byte, source string) (bool, e
 
 func (catalogs *forkCatalogs) update(change func()) {
 	catalogs.mu.Lock()
-	oldFiles := catalogs.files
+	oldBase, oldFiles := catalogs.base, catalogs.files
 	change()
 	if _, err := catalogs.publishClient(catalogs.clientBase, "runtime"); err != nil {
 		log.Warn("could not update the Codex client catalog")
 	}
 	// identical definitions can still add or remove access on one route
-	var changed []string
+	changed := forkBaseChanges(oldBase, catalogs.base)
 	for _, provider := range []string{"claude", "xai"} {
 		if !reflect.DeepEqual(forkOverrides(oldFiles, provider), forkOverrides(catalogs.files, provider)) {
 			changed = append(changed, provider)

@@ -112,6 +112,10 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		{ID: "fork-api", Provider: "xai", Metadata: map[string]any{"access_token": "api", "auth_kind": "oauth", "using_api": true}},
 		{ID: "fork-ck", Provider: "claude", Attributes: map[string]string{"api_key": "key", coreauth.AttributeSource: "config:claude[0]"}},
 		{ID: "fork-xk", Provider: "xai", Attributes: map[string]string{"api_key": "xkey"}},
+		{ID: "fork-oauth-gateway", Provider: "claude", Attributes: map[string]string{"base_url": "https://claude.example/prefix"}, Metadata: map[string]any{"auth_kind": "oauth", "access_token": "sk-ant-oat-gateway"}},
+		{ID: "fork-delegated", Provider: "claude", Attributes: map[string]string{"base_url": "https://delegated.example"}, Metadata: map[string]any{"auth_kind": "oauth", "access_token": "delegated"}},
+		{ID: "fork-oauth-default", Provider: "xai", Metadata: map[string]any{"auth_kind": "oauth", "access_token": "default", "base_url": "https://default.example/v1/"}},
+		{ID: "fork-oauth-false", Provider: "xai", Attributes: map[string]string{"base_url": "https://false.example/v1"}, Metadata: map[string]any{"auth_kind": "oauth", "access_token": "false", "using_api": false}},
 		{ID: "fork-gateway", Provider: "claude", Attributes: map[string]string{"base_url": "https://gateway.example", "header:X-Gateway": "claude", "header:Host": "wrong.example"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "gateway"}},
 		{ID: "fork-custom", Provider: "xai", Attributes: map[string]string{"base_url": "https://custom.example/v1", "header:X-Gateway": "xai"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "custom"}},
 	} {
@@ -128,13 +132,24 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		switch r.Header.Get("Authorization") {
 		case "Bearer codex":
 			body = `{"models":[{"slug":"fork-next","display_name":"Next","description":"New model","visibility":"list","priority":1,"context_window":300000,"max_context_window":300000,"base_instructions":"instructions","supported_reasoning_levels":[{"effort":"high"}],"default_reasoning_level":"high","input_modalities":["text"]}]}`
-		case "Bearer max", "Bearer pro", "Bearer official":
+		case "Bearer max", "Bearer pro", "Bearer official", "Bearer sk-ant-oat-gateway", "Bearer delegated":
 			t.Error("OAuth bypassed the Claude transport")
 		case "Bearer gateway":
 			if r.URL.Host != "gateway.example" || r.Host != "gateway.example" || r.Header.Get("Host") != "" || r.Header.Get("X-Gateway") != "claude" || r.Header.Get("X-Api-Key") != "" {
 				t.Error("wrong Claude gateway headers")
 			}
 			body = `{"data":[{"id":"gpt-6.3-astra"},{"id":"claude-gateway"},{"id":"claude-opus-9"},{"id":"claude-disabled","capabilities":{"thinking":{"supported":false}}}]}`
+		case "Bearer default", "Bearer false":
+			name := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if r.Method != "GET" || r.URL.String() != "https://"+name+".example/v1/models" || !strings.HasPrefix(r.UserAgent(), "xai-grok-workspace/") {
+				t.Error("wrong custom xAI OAuth request")
+			}
+			for _, header := range []string{"X-XAI-Token-Auth", "X-Grok-Client-Version", "X-Grok-Client-Identifier", "X-Authenticateresponse"} {
+				if r.Header.Get(header) != "" {
+					t.Error("unexpected CLI identity on custom xAI route")
+				}
+			}
+			body = `{"data":[{"id":"grok-private-` + name + `"}]}`
 		case "Bearer custom":
 			if r.URL.Host != "custom.example" || r.Header.Get("X-Gateway") != "xai" {
 				t.Error("wrong xAI gateway headers")
@@ -153,10 +168,21 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	oauth := forkTransport(func(r *http.Request) (*http.Response, error) {
 		oauthCalls.Add(1)
 		body := `{"data":[{"id":"claude-new"}]}`
-		if r.Header.Get("Authorization") == "Bearer official" {
+		switch r.Header.Get("Authorization") {
+		case "Bearer sk-ant-oat-gateway":
+			if r.Method != "GET" || r.URL.String() != "https://claude.example/prefix/v1/models?limit=100" ||
+				r.Header.Get("X-Api-Key") != "" || r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20" || r.Header.Get("Anthropic-Version") != "2023-06-01" {
+				t.Error("wrong custom Claude OAuth request")
+			}
+			body = `{"data":[{"id":"claude-private"},{"id":"foreign-model"}]}`
+		case "Bearer delegated":
+			if r.URL.Host != "delegated.example" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("Anthropic-Beta") != "" {
+				t.Error("wrong delegated Claude bearer request")
+			}
+			body = `{"data":[{"id":"claude-delegated"}]}`
+		case "Bearer official":
 			body = `{"data":[{"id":"claude-opus-9","capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}},"effort":{"supported":true,"high":{"supported":true}}}}]}`
-		}
-		if r.Header.Get("Authorization") == "Bearer max" {
+		case "Bearer max":
 			if r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20" || r.Header.Get("Anthropic-Version") != "2023-06-01" || r.Header.Get("Accept-Encoding") != "" || r.Header.Get("X-Extra") != "kept" {
 				t.Error("account headers changed Claude protocol or transport negotiation")
 			}
@@ -228,6 +254,13 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	check("fork-xk", "grok-allowed", true)
 	check("fork-xk", "grok-blocked", false)
 	check("fork-xk", "ignored", false)
+	check("fork-oauth-gateway", "claude-private", true)
+	check("fork-oauth-gateway", "foreign-model", false)
+	check("fork-delegated", "claude-delegated", true)
+	check("fork-delegated", "claude-private", false)
+	check("fork-oauth-default", "grok-private-default", true)
+	check("fork-oauth-false", "grok-private-false", true)
+	check("fork-oauth-false", "grok-private-default", false)
 	check("fork-gateway", "claude-gateway", true)
 	check("fork-gateway", "gpt-6.3-astra", false)
 	check("fork-custom", "grok-custom", true)
@@ -239,8 +272,11 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	if !reflect.DeepEqual(before, modelconfig.ResolveModelInfo("gpt-6.3-astra", "codex", nil)) {
 		t.Fatal("gateway changed Codex metadata")
 	}
-	for provider, id := range map[string]string{"claude": "claude-gateway", "xai": "grok-custom"} {
-		if slices.ContainsFunc(registry.GetStaticModelDefinitionsByChannel(provider), func(m *registry.ModelInfo) bool { return m.ID == id || m.ID == "gpt-6.3-astra" }) {
+	for provider, private := range map[string][]string{
+		"claude": {"claude-gateway", "gpt-6.3-astra", "claude-private", "claude-delegated", "foreign-model"},
+		"xai":    {"grok-custom", "grok-private-default", "grok-private-false"},
+	} {
+		if slices.ContainsFunc(registry.GetStaticModelDefinitionsByChannel(provider), func(m *registry.ModelInfo) bool { return slices.Contains(private, m.ID) }) {
 			t.Fatalf("private gateway model reached the %s catalog", provider)
 		}
 	}

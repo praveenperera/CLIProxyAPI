@@ -54,16 +54,13 @@ func forkCatalogRoute(a *coreauth.Auth) registry.CatalogRoute {
 	if strings.EqualFold(strings.TrimSpace(a.Provider), "claude") {
 		base = cmp.Or(base, "https://api.anthropic.com")
 		parsed, _ := url.Parse(base)
-		firstParty := helps.IsAnthropicUpstreamURL(parsed)
-		if firstParty {
+		mode := registry.ClaudeGateway
+		if helps.IsAnthropicUpstreamURL(parsed) {
 			parsed.Host = "api.anthropic.com"
 			base = parsed.String()
-		}
-		mode := registry.ClaudeOAuth
-		if key || strings.TrimSpace(a.Attributes["api_key"]) != "" {
-			mode = registry.ClaudeKey
-			if !firstParty {
-				mode = registry.ClaudeGateway
+			mode = registry.ClaudeOAuth
+			if key || strings.TrimSpace(a.Attributes["api_key"]) != "" {
+				mode = registry.ClaudeKey
 			}
 		}
 		return registry.CatalogRoute{ID: a.ID, Mode: mode, BaseURL: strings.TrimSuffix(base, "/v1") + "/v1"}
@@ -80,14 +77,14 @@ func forkCatalogRoute(a *coreauth.Auth) registry.CatalogRoute {
 		usingAPI = !strings.EqualFold(cmp.Or(strings.TrimSpace(a.Attributes["auth_kind"]), strings.TrimSpace(kind)), coreauth.AuthKindOAuth)
 	}
 	mode := registry.XAIOAuth
-	if key {
-		mode = registry.XAIKey
-	} else if explicit && usingAPI && base != xai.DefaultAPIBaseURL {
-		mode = registry.XAIConfiguredAPI
-	}
-	if !usingAPI && (base == xai.DefaultAPIBaseURL || base == xai.CLIChatProxyBaseURL) {
+	switch {
+	case !usingAPI && (base == xai.DefaultAPIBaseURL || base == xai.CLIChatProxyBaseURL):
 		base = xai.CLIChatProxyBaseURL
 		mode = registry.XAIChatProxy
+	case key:
+		mode = registry.XAIKey
+	case base != xai.DefaultAPIBaseURL:
+		mode = registry.XAIConfiguredAPI
 	}
 	return registry.CatalogRoute{ID: a.ID, Mode: mode, BaseURL: base}
 }
@@ -111,7 +108,7 @@ func (s *Service) forkCatalogAccounts(provider string) []registry.CatalogAccount
 				req.Header.Del(name)
 			}
 			account.CatalogSession = &registry.CatalogSession{Token: token, ProxyURL: s.forkProxyURL(a), ClientVersion: version, Headers: req.Header}
-			if provider == "claude" && account.UsesClaudeOAuth() {
+			if provider == "claude" && (a.AuthKind() == coreauth.AuthKindOAuth || account.UsesClaudeOAuth()) {
 				account.Transport = func(ctx context.Context) http.RoundTripper {
 					return helps.NewUtlsHTTPClient(ctx, cfg, a, 0).Transport
 				}

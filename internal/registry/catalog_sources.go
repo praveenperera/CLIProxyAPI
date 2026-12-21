@@ -383,7 +383,7 @@ func validateCatalogBytes(data []byte) error {
 	return validateModelsCatalog(&parsed)
 }
 
-func publishCatalogBytes(data []byte) ([]string, error) {
+func publishCatalogBytes(data []byte) (changed []string, err error) {
 	var parsed staticModelsJSON
 	if errUnmarshal := json.Unmarshal(data, &parsed); errUnmarshal != nil {
 		return nil, errUnmarshal
@@ -391,7 +391,7 @@ func publishCatalogBytes(data []byte) ([]string, error) {
 	if errValidate := validateModelsCatalog(&parsed); errValidate != nil {
 		return nil, errValidate
 	}
-	defer forkModels.prepareStatic(&parsed)()
+	defer forkModels.prepareStatic(&parsed, &changed)()
 	modelsCatalogStore.mu.Lock()
 	old := modelsCatalogStore.data
 	if len(parsed.Meta) == 0 && old != nil {

@@ -623,3 +623,81 @@ func TestForkLocalOverrideChangesAccessOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestForkBaseChangesRefreshFallbackAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		provider, base, model string
+		mode                  CatalogMode
+	}{
+		{"claude", forkClaudeBase, "claude-fallback", ClaudeOAuth},
+		{"xai", forkCLIBase, "grok-fallback", XAIChatProxy},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			isolateForkModels(t)
+			if _, err := publishCatalogBytes([]byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			live := forkAccount(tc.mode, "fork-live", tc.base)
+			fallback := forkAccount(tc.mode, "fork-fallback", tc.base)
+			fallback.CatalogSession = nil
+			http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
+				return forkResponse(`{"data":[{"id":"` + tc.model + `","capabilities":{"thinking":{"supported":false}},"supports_reasoning_effort":false}]}`), nil
+			})
+			refreshForkProvider(t.Context(), tc.provider, []CatalogAccount{live, fallback})
+			before := getModels()
+			model := findStaticModel(live.Route.Models(), tc.model)
+			if model == nil {
+				t.Fatal("missing live model")
+			}
+			withModel, err := json.Marshal(map[string][]*ModelInfo{tc.provider: {model}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg := GetGlobalRegistry()
+			for _, a := range []CatalogAccount{live, fallback} {
+				t.Cleanup(func() { reg.UnregisterClient(a.Route.ID) })
+			}
+			var changed []string
+			SetModelRefreshCallback(func(names []string) {
+				changed = append(changed, names...)
+				if slices.Contains(names, tc.provider) {
+					for _, a := range []CatalogAccount{live, fallback} {
+						reg.RegisterClient(a.Route.ID, tc.provider, a.Route.Models())
+					}
+				}
+			})
+			var data []byte
+			updater := catalogUpdater{
+				fetch:   func(context.Context, string) ([]byte, error) { return data, nil },
+				publish: publishCatalogBytes,
+			}
+			check := func(want bool) {
+				t.Helper()
+				if !slices.Equal(changed, []string{tc.provider}) || len(detectChangedProviders(before, getModels())) != 0 {
+					t.Fatalf("fallback=%v: wrong providers %v or combined catalog changed", want, changed)
+				}
+				if !reg.ClientSupportsModel(live.Route.ID, tc.model) || reg.ClientSupportsModel(fallback.Route.ID, tc.model) != want {
+					t.Fatalf("fallback=%v: stale account registration", want)
+				}
+				changed = nil
+			}
+			changed = nil
+			for _, add := range []bool{true, false} {
+				data = []byte(`{}`)
+				if add {
+					data = withModel
+				}
+				updater.refresh(t.Context(), "fixture", 0)
+				check(add)
+				updater.refresh(t.Context(), "fixture", 0)
+				if len(changed) != 0 {
+					t.Fatalf("unchanged base triggered refresh %v", changed)
+				}
+			}
+			forkModels.update(func() { *forkSections(&forkModels.base)[tc.provider] = []*ModelInfo{model} })
+			check(true)
+			forkModels.update(func() { *forkSections(&forkModels.base)[tc.provider] = nil })
+			check(false)
+		})
+	}
+}
