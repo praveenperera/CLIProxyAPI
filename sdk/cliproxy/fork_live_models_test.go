@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -39,13 +42,21 @@ func TestForkAccountsAndRoutes(t *testing.T) {
 			}
 		}
 		accounts := s.forkCatalogAccounts(provider)
-		if len(accounts) != 2 || accounts[0].Token != "test" || accounts[0].ProxyURL != s.cfg.ProxyURL ||
+		if len(accounts) != 6 {
+			t.Fatalf("unexpected enabled accounts for %s: %d", provider, len(accounts))
+		}
+		for _, account := range accounts[2:] {
+			if account.CatalogSession != nil {
+				t.Fatalf("issued a fetch session to %s", account.Route.ID)
+			}
+		}
+		if accounts[0].CatalogSession == nil || accounts[1].CatalogSession == nil || accounts[0].Token != "test" || accounts[0].ProxyURL != s.cfg.ProxyURL ||
 			accounts[1].Token != "key" || accounts[1].ProxyURL != "direct" || accounts[1].Route.BaseURL != "https://custom.example/v1" ||
 			accounts[0].ClientVersion == "" {
 			t.Fatalf("wrong %s account selection, got %d accounts", provider, len(accounts))
 		}
 		if provider == "claude" && (accounts[0].Route.Mode != registry.ClaudeOAuth ||
-			accounts[0].Route.BaseURL != "https://api.anthropic.com/v1" || accounts[1].Route.Mode != registry.ClaudeKey) {
+			accounts[0].Route.BaseURL != "https://api.anthropic.com/v1" || accounts[1].Route.Mode != registry.ClaudeGateway) {
 			t.Fatal("wrong Claude routes")
 		}
 		if provider == "xai" && (accounts[0].Route.Mode != registry.XAIChatProxy ||
@@ -85,6 +96,10 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		Models:         []config.XAIModel{{Name: "grok-one", Alias: "grok-allowed"}, {Name: "grok-two", Alias: "grok-blocked"}},
 		ExcludedModels: []string{"grok-blocked"},
 	}}
+	before := modelconfig.ResolveModelInfo("gpt-6.3-astra", "codex", nil)
+	if before.Thinking == nil || before.ContextLength == 0 {
+		t.Fatal("missing Codex baseline")
+	}
 	reg := GlobalModelRegistry()
 	for _, a := range []*coreauth.Auth{
 		{ID: "fork-max", Provider: "claude", Prefix: "avencera", Metadata: map[string]any{"access_token": "max"}},
@@ -93,6 +108,8 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		{ID: "fork-api", Provider: "xai", Metadata: map[string]any{"access_token": "api", "auth_kind": "oauth", "using_api": true}},
 		{ID: "fork-ck", Provider: "claude", Attributes: map[string]string{"api_key": "key"}},
 		{ID: "fork-xk", Provider: "xai", Attributes: map[string]string{"api_key": "xkey"}},
+		{ID: "fork-gateway", Provider: "claude", Attributes: map[string]string{"base_url": "https://gateway.example", "header:X-Gateway": "claude", "header:Host": "wrong.example"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "gateway"}},
+		{ID: "fork-custom", Provider: "xai", Attributes: map[string]string{"base_url": "https://custom.example/v1", "header:X-Gateway": "xai"}, Metadata: map[string]any{"auth_kind": "apikey", "access_token": "custom"}},
 	} {
 		a.Status = coreauth.StatusActive
 		if _, err := s.coreManager.Register(t.Context(), a); err != nil {
@@ -101,13 +118,22 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 		t.Cleanup(func() { reg.UnregisterClient(a.ID) })
 	}
 	original := http.DefaultTransport
+	var oauthCalls atomic.Int32
 	http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
 		body := `{"data":[{"id":"ignored"}]}`
 		switch r.Header.Get("Authorization") {
-		case "Bearer max":
-			body = `{"data":[{"id":"claude-new"},{"id":"claude-max-only"}]}`
-		case "Bearer pro":
-			body = `{"data":[{"id":"claude-new"}]}`
+		case "Bearer max", "Bearer pro":
+			t.Error("OAuth bypassed the Claude transport")
+		case "Bearer gateway":
+			if r.URL.Host != "gateway.example" || r.Host != "gateway.example" || r.Header.Get("Host") != "" || r.Header.Get("X-Gateway") != "claude" || r.Header.Get("X-Api-Key") != "" {
+				t.Error("wrong Claude gateway headers")
+			}
+			body = `{"data":[{"id":"gpt-6.3-astra"},{"id":"claude-gateway"}]}`
+		case "Bearer custom":
+			if r.URL.Host != "custom.example" || r.Header.Get("X-Gateway") != "xai" {
+				t.Error("wrong xAI gateway headers")
+			}
+			body = `{"data":[{"id":"grok-custom"}]}`
 		case "Bearer cli":
 			body = `{"data":[{"id":"grok-cli-only"}]}`
 		case "Bearer api":
@@ -118,7 +144,15 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	defer func() { http.DefaultTransport = original }()
 	s.registerModelRefreshCallback()
 	defer registry.SetModelRefreshCallback(nil)
-	ctx, cancel := context.WithCancel(t.Context())
+	oauth := forkTransport(func(r *http.Request) (*http.Response, error) {
+		oauthCalls.Add(1)
+		body := `{"data":[{"id":"claude-new"}]}`
+		if r.Header.Get("Authorization") == "Bearer max" {
+			body = `{"data":[{"id":"claude-new"},{"id":"claude-max-only"},{"id":"claude-opus-5"}]}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), "cliproxy.roundtripper", oauth))
 	stopped := make(chan struct{})
 	defer func() { cancel(); <-stopped }()
 	var removed atomic.Bool
@@ -176,6 +210,61 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	check("fork-xk", "grok-allowed", true)
 	check("fork-xk", "grok-blocked", false)
 	check("fork-xk", "ignored", false)
+	check("fork-gateway", "claude-gateway", true)
+	check("fork-gateway", "gpt-6.3-astra", false)
+	check("fork-custom", "grok-custom", true)
+	check("fork-cli", "grok-custom", false)
+	check("fork-max", "avencera/claude-gateway", false)
+	if oauthCalls.Load() == 0 {
+		t.Fatal("no requests on injected Claude transport")
+	}
+	if !reflect.DeepEqual(before, modelconfig.ResolveModelInfo("gpt-6.3-astra", "codex", nil)) {
+		t.Fatal("gateway changed Codex metadata")
+	}
+	for provider, id := range map[string]string{"claude": "claude-gateway", "xai": "grok-custom"} {
+		if slices.ContainsFunc(registry.GetStaticModelDefinitionsByChannel(provider), func(m *registry.ModelInfo) bool { return m.ID == id || m.ID == "gpt-6.3-astra" }) {
+			t.Fatalf("private gateway model reached the %s catalog", provider)
+		}
+	}
+	check("fork-pro", "gmail/claude-opus-5", false)
+	for _, state := range []string{"error", "unavailable", "expired", "disabled"} {
+		for _, id := range []string{"fork-max", "fork-cli"} {
+			updated, ok, err := s.coreManager.Modify(t.Context(), id, 0, func(a *coreauth.Auth) error {
+				a.Status = coreauth.StatusActive
+				a.Unavailable = state == "unavailable"
+				a.Disabled = state == "disabled"
+				if state == "error" {
+					a.Status = coreauth.StatusError
+				}
+				if state == "expired" {
+					a.Metadata["expired"] = "2000-01-01T00:00:00Z"
+				}
+				return nil
+			})
+			if err != nil || !ok {
+				t.Fatalf("updating %s: %v", id, err)
+			}
+			s.registerModelsForAuth(ctx, updated)
+		}
+		// wait for a full refresh after both account changes
+		for range 2 {
+			registry.RequestForkModelRefresh()
+			await()
+		}
+		check("fork-max", "avencera/claude-max-only", state != "disabled")
+		check("fork-cli", "grok-cli-only", state != "disabled")
+		check("fork-pro", "gmail/claude-opus-5", false)
+		for id, model := range map[string]string{"fork-max": "claude-max-only", "fork-cli": "grok-cli-only"} {
+			a, _ := s.coreManager.GetByID(id)
+			list := forkCatalogRoute(a).Models()
+			if slices.ContainsFunc(list, func(m *registry.ModelInfo) bool { return m.ID == model }) != (state != "disabled") {
+				t.Fatalf("%s: wrong %s catalog", state, id)
+			}
+			if id == "fork-cli" && state != "disabled" && slices.ContainsFunc(list, func(m *registry.ModelInfo) bool { return m.ID == "grok-4.3" }) {
+				t.Fatal("paused CLI account inherited API models")
+			}
+		}
+	}
 	removed.Store(true)
 	refreshForkModelsForAuths([]watcher.AuthUpdate{{Action: watcher.AuthUpdateActionDelete}})
 	await()
@@ -183,4 +272,35 @@ func TestForkAuthRefreshAndRegistration(t *testing.T) {
 	await()
 	check("fork-max", "avencera/claude-new", false)
 	check("fork-api", "grok-api-only", false)
+}
+
+func TestForkClaudeCredentialModes(t *testing.T) {
+	s := &Service{coreManager: coreauth.NewManager(nil, nil, nil)}
+	for _, a := range []*coreauth.Auth{
+		{ID: "file", Metadata: map[string]any{"auth_kind": "apikey", "access_token": "file-key"}},
+		{ID: "oauth-key", Attributes: map[string]string{"api_key": "sk-ant-oat-sample", "base_url": "https://API.ANTHROPIC.COM:443"}},
+		{ID: "proxy", Attributes: map[string]string{"api_key": "key", "base_url": "https://api.anthropic.com:9443"}},
+		{ID: "quota", Metadata: map[string]any{"access_token": "unavailable"}, Quota: coreauth.QuotaState{Exceeded: true, NextRecoverAt: time.Now().Add(time.Hour)}},
+	} {
+		a.Provider = "claude"
+		if _, err := s.coreManager.Register(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts := s.forkCatalogAccounts("claude")
+	if len(accounts) != 4 {
+		t.Fatalf("got %d accounts", len(accounts))
+	}
+	if a := accounts[0]; a.Route.Mode != registry.ClaudeKey || a.CatalogSession == nil || a.Token != "file-key" || a.UsesClaudeOAuth() {
+		t.Fatal("misclassified file-backed Claude key")
+	}
+	if a := accounts[1]; a.Route.BaseURL != "https://api.anthropic.com/v1" || a.CatalogSession == nil || !a.UsesClaudeOAuth() || a.Transport == nil {
+		t.Fatal("missing OAuth token transport")
+	}
+	if a := accounts[2]; a.Route.Mode != registry.ClaudeGateway {
+		t.Fatal("custom port is not an Anthropic origin")
+	}
+	if accounts[3].CatalogSession != nil {
+		t.Fatal("quota-blocked account can still fetch")
+	}
 }

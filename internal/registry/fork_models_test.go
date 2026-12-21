@@ -45,6 +45,7 @@ func isolateForkModels(t *testing.T) {
 		forkModels.mu.Lock()
 		forkModels.live, forkModels.files = nil, nil
 		forkModels.accounts = nil
+		forkModels.claudeAdvertised = nil
 		forkModels.base = *original
 		modelsCatalogStore.mu.Lock()
 		modelsCatalogStore.data = original

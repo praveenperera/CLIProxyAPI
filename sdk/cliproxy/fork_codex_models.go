@@ -10,8 +10,8 @@ import (
 
 func (s *Service) forkCodexAccounts() []registry.CodexCatalogAccount {
 	var pro, paid, other, free []registry.CodexCatalogAccount
-	for _, account := range s.forkActiveAccounts("codex") {
-		if account.AuthKind() != coreauth.AuthKindOAuth {
+	for _, account := range s.forkEnabledAccounts("codex") {
+		if !forkCanFetch(account) || account.AuthKind() != coreauth.AuthKindOAuth {
 			continue
 		}
 		access, _ := account.Metadata["access_token"].(string)

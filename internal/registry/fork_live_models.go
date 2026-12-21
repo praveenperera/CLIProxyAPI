@@ -28,8 +28,10 @@ type CatalogMode uint8
 const (
 	// ClaudeOAuth uses Anthropic's OAuth beta
 	ClaudeOAuth CatalogMode = iota + 1
-	// ClaudeKey uses a Claude API key on the configured endpoint
+	// ClaudeKey uses an API key at Anthropic
 	ClaudeKey
+	// ClaudeGateway uses a configured credential at a custom Claude endpoint
+	ClaudeGateway
 	// XAIChatProxy uses the Grok CLI identity on the official chat proxy
 	XAIChatProxy
 	// XAIOAuth uses the official API with an OAuth token
@@ -40,17 +42,40 @@ const (
 	XAIKey
 )
 
-// CatalogAccount supplies credentials only for the duration of a refresh
+// CatalogAccount keeps an enabled route even while its session cannot fetch
 type CatalogAccount struct {
-	Route                          CatalogRoute
+	Route CatalogRoute
+	*CatalogSession
+}
+
+// CatalogSession supplies credentials and request settings for a single refresh
+type CatalogSession struct {
 	Token, ProxyURL, ClientVersion string
+	Headers                        http.Header
+	Transport                      func(context.Context) http.RoundTripper
+}
+
+// UsesClaudeOAuth matches the executor's handling of OAuth tokens in key entries
+func (a CatalogAccount) UsesClaudeOAuth() bool {
+	return a.Route.Mode == ClaudeOAuth || (a.CatalogSession != nil && strings.Contains(a.Token, "sk-ant-oat"))
+}
+
+func (route CatalogRoute) official() bool {
+	switch route.Mode {
+	case ClaudeOAuth, ClaudeKey:
+		return route.BaseURL == "https://api.anthropic.com/v1"
+	case XAIChatProxy, XAIOAuth, XAIKey, XAIConfiguredAPI:
+		return route.BaseURL == "https://api.x.ai/v1" || route.BaseURL == "https://cli-chat-proxy.grok.com/v1"
+	}
+	return false
 }
 
 type forkCatalogAccountKey struct{}
 
 type forkCatalogRequest struct {
-	endpoint string
-	headers  http.Header
+	endpoint  string
+	headers   http.Header
+	transport func(context.Context) http.RoundTripper
 }
 
 func (a CatalogAccount) read(ctx context.Context, path string, headers http.Header) ([]byte, error) {
@@ -59,9 +84,9 @@ func (a CatalogAccount) read(ctx context.Context, path string, headers http.Head
 		return nil, errors.New("invalid catalog endpoint")
 	}
 	switch a.Route.Mode {
-	case ClaudeOAuth:
+	case ClaudeOAuth, ClaudeKey:
 		if base.Host != "api.anthropic.com" {
-			return nil, errors.New("unexpected Claude OAuth host")
+			return nil, errors.New("unexpected Claude catalog host")
 		}
 	case XAIChatProxy:
 		if base.Host != "cli-chat-proxy.grok.com" {
@@ -71,11 +96,14 @@ func (a CatalogAccount) read(ctx context.Context, path string, headers http.Head
 		if base.Host != "api.x.ai" {
 			return nil, errors.New("unexpected xAI OAuth host")
 		}
-	case ClaudeKey, XAIKey, XAIConfiguredAPI:
+	case ClaudeGateway, XAIKey, XAIConfiguredAPI:
 	default:
 		return nil, errors.New("unknown catalog mode")
 	}
-	return readForkCatalog(ctx, base.String()+path, a.ProxyURL, headers)
+	for key, values := range a.Headers {
+		headers[key] = values
+	}
+	return readForkCatalog(ctx, a.ProxyURL, forkCatalogRequest{endpoint: base.String() + path, headers: headers, transport: a.Transport})
 }
 
 func applyForkCatalogHeaders(req *http.Request, client *http.Client) {
@@ -84,12 +112,15 @@ func applyForkCatalogHeaders(req *http.Request, client *http.Client) {
 		return
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if catalog.transport != nil {
+		client.Transport = catalog.transport(req.Context())
+	}
 	req.Header = catalog.headers.Clone()
 }
 
-func readForkCatalog(ctx context.Context, endpoint, proxy string, headers http.Header) ([]byte, error) {
-	ctx = context.WithValue(withCatalogProxyURL(ctx, proxy), forkCatalogAccountKey{}, forkCatalogRequest{endpoint, headers})
-	data, err := readCatalogSource(ctx, endpoint)
+func readForkCatalog(ctx context.Context, proxy string, request forkCatalogRequest) ([]byte, error) {
+	ctx = context.WithValue(withCatalogProxyURL(ctx, proxy), forkCatalogAccountKey{}, request)
+	data, err := readCatalogSource(ctx, request.endpoint)
 	if err != nil {
 		var status forkCatalogStatus
 		if errors.As(err, &status) {
@@ -156,20 +187,24 @@ func refreshForkProvider(ctx context.Context, provider string, accounts []Catalo
 	forkModels.mu.Unlock()
 	var next forkProviderModels
 	for _, account := range accounts {
-		var models []*ModelInfo
-		var err error
-		switch provider {
-		case "claude":
-			models, err = fetchForkClaudeModels(ctx, account)
-		case "xai":
-			models, err = fetchForkXAIModels(ctx, account)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			log.Warnf("live %s catalog failed: %v", provider, err)
-			models = prev.forRoute(account.Route)
+		models := prev.forRoute(account.Route)
+		if account.CatalogSession != nil {
+			var fetched []*ModelInfo
+			var err error
+			switch provider {
+			case "claude":
+				fetched, err = fetchForkClaudeModels(ctx, account)
+			case "xai":
+				fetched, err = fetchForkXAIModels(ctx, account)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				log.Warnf("live %s catalog failed: %v", provider, err)
+			} else {
+				models = fetched
+			}
 		}
 		if len(models) > 0 {
 			next = append(next, forkAccountModels{account.Route, models})
@@ -183,6 +218,19 @@ func refreshForkProvider(ctx context.Context, provider string, accounts []Catalo
 		forkModels.accounts = make(map[string]forkProviderModels)
 	}
 	forkModels.accounts[provider] = next
+	if provider == "claude" {
+		// once Anthropic lists an ID it cannot become a legacy fallback on removal
+		if forkModels.claudeAdvertised == nil {
+			forkModels.claudeAdvertised = make(map[string]bool)
+		}
+		for _, account := range next {
+			if account.route.official() {
+				for _, model := range account.models {
+					forkModels.claudeAdvertised[strings.ToLower(model.ID)] = true
+				}
+			}
+		}
+	}
 	// account access can change even when the combined list is identical
 	forkModels.publishStatic(provider)
 }

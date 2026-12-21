@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/MoeForge/moego/json"
 )
 
 func forkResponse(body string) *http.Response {
@@ -20,7 +22,11 @@ func forkResponse(body string) *http.Response {
 }
 
 func forkAccount(mode CatalogMode, id, base string) CatalogAccount {
-	return CatalogAccount{Route: CatalogRoute{ID: id, Mode: mode, BaseURL: base}, Token: "sample", ClientVersion: "1.2.3"}
+	a := CatalogAccount{Route: CatalogRoute{ID: id, Mode: mode, BaseURL: base}, CatalogSession: &CatalogSession{Token: "sample", ClientVersion: "1.2.3"}}
+	if mode == ClaudeOAuth {
+		a.Transport = func(context.Context) http.RoundTripper { return http.DefaultTransport }
+	}
+	return a
 }
 
 const forkClaudeBase = "https://api.anthropic.com/v1"
@@ -80,7 +86,7 @@ func TestForkClaudePaginationAndCapabilities(t *testing.T) {
 		t.Fatalf("partial %+v", m)
 	}
 	if th := models[3].Thinking; th == nil || !th.ZeroAllowed || !th.BetweenToolsAllowed || th.DisableType != "between_tools" ||
-		!slices.Equal(th.Levels, []string{"high"}) {
+		len(th.Levels) != 0 {
 		t.Fatalf("between %+v", th)
 	}
 	if th := models[4].Thinking; th == nil || !th.ZeroAllowed || !th.BetweenToolsAllowed || th.DisableType != "" {
@@ -93,33 +99,33 @@ func TestForkCatalogCredentialsAndRedirects(t *testing.T) {
 	calls := 0
 	http.DefaultTransport = forkTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
-		if req.URL.Host != "custom.example" || req.URL.Path != "/custom/v1/models" || req.Header.Get("Authorization") != "" ||
-			req.Header.Get("X-Api-Key") != "sample" || req.Header.Get("Anthropic-Beta") != "" {
+		if req.URL.Host != "custom.example" || req.URL.Path != "/custom/v1/models" || req.Header.Get("Authorization") != "Bearer sample" ||
+			req.Header.Get("X-Api-Key") != "" || req.Header.Get("Anthropic-Beta") != "" || req.Header.Get("X-Gateway") != "route" {
 			t.Fatal("wrong key or redirect followed")
 		}
 		return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://other.example/v1/models"}}, Body: http.NoBody}, nil
 	})
 	for _, account := range []CatalogAccount{
-		forkAccount(ClaudeKey, "key", "https://custom.example/custom/v1"),
-		forkAccount(ClaudeKey, "insecure", "http://custom.example/v1"),
+		forkAccount(ClaudeGateway, "insecure", "http://custom.example/v1"),
 		forkAccount(ClaudeOAuth, "wrong", "https://api.anthropic.com.example/v1"),
 		forkAccount(ClaudeOAuth, "wrong", forkCLIBase),
 		forkAccount(XAIChatProxy, "wrong", forkAPIBase),
 		forkAccount(XAIOAuth, "wrong", "https://api.x.ai@custom.example/v1"),
 	} {
-		if _, err := account.read(t.Context(), "/models", http.Header{"X-Api-Key": {"sample"}}); err == nil {
+		if _, err := account.read(t.Context(), "/models", make(http.Header)); err == nil {
 			t.Fatal("unexpected success")
 		}
 	}
-	if calls != 1 {
+	if calls != 0 {
 		t.Fatalf("sent %d requests", calls)
 	}
-	account := forkAccount(ClaudeKey, "key", "https://custom.example/custom/v1")
-	if _, err := fetchForkClaudeModels(t.Context(), account); err == nil || calls != 2 {
+	account := forkAccount(ClaudeGateway, "key", "https://custom.example/custom/v1")
+	account.Headers = http.Header{"X-Gateway": {"route"}}
+	if _, err := fetchForkClaudeModels(t.Context(), account); err != forkCatalogStatus(302) || calls != 1 {
 		t.Fatal("incorrect custom Claude redirect handling")
 	}
 	account.ProxyURL = "invalid://proxy"
-	if _, err := fetchForkClaudeModels(t.Context(), account); err == nil || calls != 2 {
+	if _, err := fetchForkClaudeModels(t.Context(), account); err == nil || calls != 1 {
 		t.Fatal("ignored account proxy")
 	}
 }
@@ -447,5 +453,173 @@ func TestForkRouteChangeDoesNotInheritStaleAccess(t *testing.T) {
 	refreshForkProvider(t.Context(), "xai", []CatalogAccount{api})
 	if m := findStaticModel(api.Route.Models(), "grok-new-api"); m == nil || m.ContextLength != 12000 || !slices.Equal(m.SupportedInputModalities, []string{"text"}) {
 		t.Fatal("lost API catalog after optional metadata timeout or subsequent denial")
+	}
+}
+
+func TestForkClaudeOAuthTransportAndCredentials(t *testing.T) {
+	isolateForkModels(t)
+	calls := 0
+	http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("X-Api-Key") != "sample" || r.Header.Get("Authorization") != "" || r.Header.Get("Anthropic-Beta") != "" {
+			t.Fatal("unexpected credentials on standard transport")
+		}
+		return forkResponse(`{"data":[{"id":"claude-a"}]}`), nil
+	})
+	key := forkAccount(ClaudeKey, "key", forkClaudeBase)
+	if models, err := fetchForkClaudeModels(t.Context(), key); err != nil || len(models) != 1 || models[0].ID != "claude-a" {
+		t.Fatal("official key discovery failed")
+	}
+	for _, mode := range []CatalogMode{ClaudeOAuth, ClaudeKey} {
+		a := forkAccount(mode, "oauth", forkClaudeBase)
+		if mode == ClaudeKey {
+			a.Token = "sk-ant-oat-example"
+		}
+		injected := 0
+		a.Transport = func(ctx context.Context) http.RoundTripper {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("missing catalog deadline")
+			}
+			return forkTransport(func(r *http.Request) (*http.Response, error) {
+				injected++
+				if r.URL.Host != "api.anthropic.com" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("Authorization") != "Bearer "+a.Token ||
+					r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20" {
+					t.Fatal("wrong OAuth request")
+				}
+				return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://other.example/v1/models"}}, Body: http.NoBody}, nil
+			})
+		}
+		if _, err := fetchForkClaudeModels(t.Context(), a); err != forkCatalogStatus(307) || injected != 1 || calls != 1 {
+			t.Fatalf("transport or redirect failure: %v", err)
+		}
+	}
+}
+
+func TestForkClaudeBudgetAndAdaptiveThinking(t *testing.T) {
+	for _, tc := range []struct {
+		types    string
+		min, max int
+		levels   []string
+	}{
+		{`"enabled":{"supported":true}`, 1024, 128000, nil},
+		{`"enabled":{"supported":false},"adaptive":{"supported":false}`, 0, 0, nil},
+		{`"enabled":{"supported":true},"adaptive":{"supported":true}`, 1024, 128000, []string{"high"}},
+		{`"adaptive":{"supported":true}`, 0, 0, []string{"high"}},
+	} {
+		m := parseForkClaudeModel([]byte(`{"id":"claude-test","capabilities":{
+  "thinking":{"supported":true,"types":{` + tc.types + `}},
+  "effort":{"supported":true,"high":{"supported":true}}}}`))
+		if m == nil || m.Thinking == nil || m.Thinking.Min != tc.min || m.Thinking.Max != tc.max ||
+			!slices.Equal(m.Thinking.Levels, tc.levels) {
+			t.Fatalf("wrong thinking support for %s", tc.types)
+		}
+	}
+	budget := parseForkClaudeModel([]byte(`{"id":"claude-budget","capabilities":{"thinking":{"supported":true,"types":{"enabled":{"supported":true}}}}}`))
+	if budget == nil || budget.Thinking == nil || budget.Thinking.Min != 1024 || budget.Thinking.Max != 128000 || len(budget.Thinking.Levels) != 0 {
+		t.Fatal("missing budget-only range")
+	}
+}
+
+func TestForkAccountAccessAcrossPauseAndRemoval(t *testing.T) {
+	isolateForkModels(t)
+	if _, err := publishCatalogBytes([]byte(`{"claude":[{"id":"claude-max"},{"id":"legacy"}],"xai":[{"id":"grok-api"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	max := forkAccount(ClaudeOAuth, "max", forkClaudeBase)
+	pro := forkAccount(ClaudeOAuth, "pro", forkClaudeBase)
+	pro.Token = "pro"
+	cli := forkAccount(XAIChatProxy, "cli", forkCLIBase)
+	calls := 0
+	http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host == "cli-chat-proxy.grok.com" {
+			return forkResponse(`{"data":[{"id":"grok-cli"}]}`), nil
+		}
+		if r.Header.Get("Authorization") == "Bearer pro" {
+			return forkResponse(`{"data":[{"id":"claude-pro"}]}`), nil
+		}
+		return forkResponse(`{"data":[{"id":"claude-max"},{"id":"claude-new"}]}`), nil
+	})
+	refreshForkProvider(t.Context(), "claude", []CatalogAccount{max, pro})
+	refreshForkProvider(t.Context(), "xai", []CatalogAccount{cli})
+	max.CatalogSession, cli.CatalogSession = nil, nil
+	refreshForkProvider(t.Context(), "claude", []CatalogAccount{max, pro})
+	refreshForkProvider(t.Context(), "xai", []CatalogAccount{cli})
+	if calls != 4 || findStaticModel(max.Route.Models(), "claude-new") == nil || findStaticModel(pro.Route.Models(), "claude-max") != nil ||
+		findStaticModel(cli.Route.Models(), "grok-cli") == nil || findStaticModel(cli.Route.Models(), "grok-api") != nil {
+		t.Fatalf("paused accounts lost access boundaries or fetched, calls=%d", calls)
+	}
+	refreshForkProvider(t.Context(), "claude", []CatalogAccount{pro})
+	if findStaticModel(GetClaudeModels(), "claude-new") != nil || findStaticModel(pro.Route.Models(), "claude-max") != nil ||
+		findStaticModel(pro.Route.Models(), "legacy") == nil {
+		t.Fatal("removing Max expanded Pro or removed legacy IDs")
+	}
+}
+
+func TestForkLocalOverrideChangesAccessOnly(t *testing.T) {
+	isolateForkModels(t)
+	if _, err := publishCatalogBytes([]byte(`{"claude":[{"id":"claude-common"},{"id":"claude-max"}],"xai":[{"id":"grok-cli"},{"id":"grok-next"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	max := forkAccount(ClaudeOAuth, "max", forkClaudeBase)
+	pro := forkAccount(ClaudeOAuth, "pro", forkClaudeBase)
+	pro.Token = "pro"
+	cli := forkAccount(XAIChatProxy, "cli", forkCLIBase)
+	http.DefaultTransport = forkTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "cli-chat-proxy.grok.com" {
+			return forkResponse(`{"data":[{"id":"grok-cli"}]}`), nil
+		}
+		if r.Header.Get("Authorization") == "Bearer pro" {
+			return forkResponse(`{"data":[{"id":"claude-common"}]}`), nil
+		}
+		return forkResponse(`{"data":[{"id":"claude-max"}]}`), nil
+	})
+	refreshForkProvider(t.Context(), "claude", []CatalogAccount{max, pro})
+	refreshForkProvider(t.Context(), "xai", []CatalogAccount{cli})
+	dir := forkDirectory{path: t.TempDir()}
+	file := filepath.Join(dir.path, "route.json")
+	for _, tc := range []struct {
+		section, provider, id string
+		route                 CatalogRoute
+	}{
+		{"claude", "claude", "claude-max", pro.Route},
+		{"grok", "xai", "grok-next", cli.Route},
+	} {
+		before := getModels()
+		models := GetStaticModelDefinitionsByChannel(tc.provider)
+		index := slices.IndexFunc(models, func(m *ModelInfo) bool { return m.ID == tc.id })
+		if index < 0 || findStaticModel(tc.route.Models(), tc.id) != nil {
+			t.Fatal("missing base model")
+		}
+		var changed []string
+		SetModelRefreshCallback(func(names []string) { changed = append(changed, names...) })
+		// include trailing built-ins so even the order of the combined catalog stays identical
+		raw, err := json.Marshal(map[string][]*ModelInfo{tc.section: models[index:]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, add := range []bool{true, false} {
+			if !add {
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed = nil
+			dir.reload(false)
+			if !slices.Contains(changed, tc.provider) || len(detectChangedProviders(before, getModels())) != 0 {
+				t.Fatalf("%s add=%v missing access-only notification: %v", tc.section, add, changed)
+			}
+			if (findStaticModel(tc.route.Models(), tc.id) != nil) != add {
+				t.Fatal("wrong per-account override")
+			}
+			changed = nil
+			dir.reload(true)
+			if len(changed) > 0 {
+				t.Fatalf("unchanged file notified %v", changed)
+			}
+		}
 	}
 }

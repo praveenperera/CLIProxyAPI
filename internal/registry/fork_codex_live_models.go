@@ -56,7 +56,7 @@ func fetchForkCodexModels(ctx context.Context, account *CodexCatalogAccount) ([]
 	if account.AccountID != "" {
 		headers.Set("ChatGPT-Account-Id", account.AccountID)
 	}
-	data, err := readForkCatalog(ctx, forkCodexModelsURL+"?client_version="+version, account.ProxyURL, headers)
+	data, err := readForkCatalog(ctx, account.ProxyURL, forkCatalogRequest{endpoint: forkCodexModelsURL + "?client_version=" + version, headers: headers})
 	if err != nil {
 		return nil, err
 	}

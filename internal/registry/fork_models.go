@@ -3,6 +3,7 @@ package registry
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,12 +24,13 @@ type forkDropIn struct {
 }
 
 type forkCatalogs struct {
-	mu         sync.Mutex
-	base       staticModelsJSON
-	clientBase []byte
-	live       []forkCodexModel
-	accounts   map[string]forkProviderModels
-	files      []forkDropIn
+	mu               sync.Mutex
+	base             staticModelsJSON
+	clientBase       []byte
+	live             []forkCodexModel
+	accounts         map[string]forkProviderModels
+	claudeAdvertised map[string]bool
+	files            []forkDropIn
 }
 
 var forkModels forkCatalogs
@@ -68,7 +70,9 @@ func (catalogs *forkCatalogs) staticSnapshot() staticModelsJSON {
 		tier := sections[provider]
 		var live []*ModelInfo
 		for _, account := range accounts {
-			live = append(live, account.models...)
+			if account.route.official() {
+				live = append(live, account.models...)
+			}
 		}
 		*tier = addForkModels(*tier, live)
 	}
@@ -149,11 +153,30 @@ func (catalogs *forkCatalogs) publishClient(base []byte, source string) (bool, e
 
 func (catalogs *forkCatalogs) update(change func()) {
 	catalogs.mu.Lock()
+	oldFiles := catalogs.files
 	change()
 	if _, err := catalogs.publishClient(catalogs.clientBase, "runtime"); err != nil {
 		log.Warn("could not update the Codex client catalog")
 	}
-	catalogs.publishStatic()
+	// identical definitions can still add or remove access on one route
+	var changed []string
+	for _, provider := range []string{"claude", "xai"} {
+		if !reflect.DeepEqual(forkOverrides(oldFiles, provider), forkOverrides(catalogs.files, provider)) {
+			changed = append(changed, provider)
+		}
+	}
+	catalogs.publishStatic(changed...)
+}
+
+func forkOverrides(files []forkDropIn, provider string) []*ModelInfo {
+	var overrides []*ModelInfo
+	for _, file := range files {
+		overrides = append(overrides, file.static[provider]...)
+		if provider == "xai" {
+			overrides = append(overrides, file.static["grok"]...)
+		}
+	}
+	return overrides
 }
 
 func (catalogs *forkCatalogs) publishStatic(routes ...string) {
@@ -196,7 +219,7 @@ func (route CatalogRoute) Models() []*ModelInfo {
 	defer forkModels.mu.Unlock()
 	provider := "xai"
 	base := forkModels.base.XAI
-	if route.Mode == ClaudeOAuth || route.Mode == ClaudeKey {
+	if route.Mode == ClaudeOAuth || route.Mode == ClaudeKey || route.Mode == ClaudeGateway {
 		provider = "claude"
 		base = forkModels.base.Claude
 	}
@@ -204,20 +227,12 @@ func (route CatalogRoute) Models() []*ModelInfo {
 	live := accounts.forRoute(route)
 	models := cloneModelInfos(base)
 	if len(live) > 0 {
-		// xAI lists differ by route. Keep legacy Claude IDs absent
-		// from every account, but respect differences between account lists
+		// only official Claude routes retain unlisted legacy models
 		allowed := forkIDs(live)
-		advertised := make(map[string]bool)
-		if provider == "claude" {
-			for _, account := range accounts {
-				for _, model := range account.models {
-					advertised[strings.ToLower(model.ID)] = true
-				}
-			}
-		}
+		legacy := provider == "claude" && route.official()
 		models = slices.DeleteFunc(models, func(m *ModelInfo) bool {
 			id := strings.ToLower(m.ID)
-			return !allowed[id] && (provider == "xai" || advertised[id])
+			return !allowed[id] && (!legacy || forkModels.claudeAdvertised[id])
 		})
 		models = addForkModels(models, live)
 	}

@@ -17,11 +17,17 @@ func fetchForkClaudeModels(ctx context.Context, a CatalogAccount) ([]*ModelInfo,
 	headers.Set("Accept", "application/json")
 	headers.Set("Anthropic-Version", "2023-06-01")
 	headers.Set("User-Agent", "claude-cli/"+a.ClientVersion+" (external, cli)")
-	if a.Route.Mode == ClaudeKey {
-		headers.Set("X-Api-Key", a.Token)
-	} else {
+	switch {
+	case a.UsesClaudeOAuth():
+		if a.Transport == nil {
+			return nil, errors.New("missing Claude OAuth transport")
+		}
 		headers.Set("Authorization", "Bearer "+a.Token)
 		headers.Set("Anthropic-Beta", "oauth-2025-04-20")
+	case a.Route.Mode == ClaudeKey:
+		headers.Set("X-Api-Key", a.Token)
+	default:
+		headers.Set("Authorization", "Bearer "+a.Token)
 	}
 	var models []*ModelInfo
 	query := url.Values{"limit": {"100"}}
@@ -34,8 +40,16 @@ func fetchForkClaudeModels(ctx context.Context, a CatalogAccount) ([]*ModelInfo,
 		if err != nil {
 			return nil, err
 		}
-		models = append(models, page...)
+		for _, model := range page {
+			if !a.Route.official() && !strings.HasPrefix(strings.ToLower(model.ID), "claude-") {
+				continue
+			}
+			models = append(models, model)
+		}
 		if cursor == "" {
+			if len(models) == 0 {
+				return nil, errors.New("no Claude models on gateway")
+			}
 			return models, nil
 		}
 		if query.Get("after_id") == cursor {
@@ -100,7 +114,10 @@ func parseForkClaudeModel(raw []byte) *ModelInfo {
 		if !disabled && between {
 			thinking.DisableType = "between_tools"
 		}
-		if e := caps.Effort; e.Supported {
+		if types["enabled"].Supported {
+			thinking.Min, thinking.Max = 1024, 128000
+		}
+		if e := caps.Effort; thinking.DynamicAllowed && e.Supported {
 			for i, level := range []forkCapability{e.Low, e.Medium, e.High, e.XHigh, e.Max} {
 				if level.Supported {
 					thinking.Levels = append(thinking.Levels, forkEffortLevels[i])

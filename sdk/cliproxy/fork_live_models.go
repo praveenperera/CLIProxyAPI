@@ -2,6 +2,9 @@ package cliproxy
 
 import (
 	"cmp"
+	"context"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -9,11 +12,12 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-func (s *Service) forkActiveAccounts(provider string) []*coreauth.Auth {
+func (s *Service) forkEnabledAccounts(provider string) []*coreauth.Auth {
 	if s.coreManager == nil {
 		return nil
 	}
@@ -22,15 +26,22 @@ func (s *Service) forkActiveAccounts(provider string) []*coreauth.Auth {
 	var accounts []*coreauth.Auth
 	for _, id := range ids {
 		account, ok := s.coreManager.GetByID(id)
-		if !ok || account.Disabled || account.Unavailable || account.Status == coreauth.StatusDisabled || account.Status == coreauth.StatusError {
-			continue
-		}
-		if expires, known := account.OuterAccessTokenExpirationTime(); known && !expires.After(time.Now()) {
+		if !ok || account.Disabled || account.Status == coreauth.StatusDisabled {
 			continue
 		}
 		accounts = append(accounts, account)
 	}
 	return accounts
+}
+
+func forkCanFetch(a *coreauth.Auth) bool {
+	now := time.Now()
+	if a.Unavailable || a.Status == coreauth.StatusError || a.RequiresSignIn || a.NextRetryAfter.After(now) ||
+		a.RecoveryStageAt(now) == coreauth.RecoveryStageQuotaBlocked {
+		return false
+	}
+	expires, known := a.OuterAccessTokenExpirationTime()
+	return !known || expires.After(now)
 }
 
 func (s *Service) forkProxyURL(a *coreauth.Auth) string {
@@ -41,11 +52,20 @@ func forkCatalogRoute(a *coreauth.Auth) registry.CatalogRoute {
 	base := strings.TrimRight(strings.TrimSpace(a.Attributes["base_url"]), "/")
 	key := a.AuthKind() == coreauth.AuthKindAPIKey
 	if strings.EqualFold(strings.TrimSpace(a.Provider), "claude") {
-		mode := registry.ClaudeOAuth
-		if key {
-			mode = registry.ClaudeKey
-		}
 		base = cmp.Or(base, "https://api.anthropic.com")
+		parsed, _ := url.Parse(base)
+		firstParty := helps.IsAnthropicUpstreamURL(parsed)
+		if firstParty {
+			parsed.Host = "api.anthropic.com"
+			base = parsed.String()
+		}
+		mode := registry.ClaudeOAuth
+		if key || strings.TrimSpace(a.Attributes["api_key"]) != "" {
+			mode = registry.ClaudeKey
+			if !firstParty {
+				mode = registry.ClaudeGateway
+			}
+		}
 		return registry.CatalogRoute{ID: a.ID, Mode: mode, BaseURL: strings.TrimSuffix(base, "/v1") + "/v1"}
 	}
 	// keep the chat route in sync with xaiChatBaseURL, including file metadata
@@ -74,23 +94,30 @@ func forkCatalogRoute(a *coreauth.Auth) registry.CatalogRoute {
 
 func (s *Service) forkCatalogAccounts(provider string) []registry.CatalogAccount {
 	var accounts []registry.CatalogAccount
+	cfg := s.currentConfig()
 	version := helps.GetXAIClientVersion()
 	if provider == "claude" {
-		version = helps.DefaultClaudeVersion(s.currentConfig())
+		version = helps.DefaultClaudeVersion(cfg)
 	}
-	for _, a := range s.forkActiveAccounts(provider) {
-		var token string
-		switch a.AuthKind() {
-		case coreauth.AuthKindAPIKey:
-			token = a.Attributes["api_key"]
-		case coreauth.AuthKindOAuth:
-			token, _ = a.Metadata["access_token"].(string)
+	for _, a := range s.forkEnabledAccounts(provider) {
+		account := registry.CatalogAccount{Route: forkCatalogRoute(a)}
+		access, _ := a.Metadata["access_token"].(string)
+		token := cmp.Or(strings.TrimSpace(a.Attributes["api_key"]), strings.TrimSpace(access))
+		if token != "" && forkCanFetch(a) {
+			req := &http.Request{Header: make(http.Header)}
+			util.ApplyCustomHeadersFromAttrs(req, a.Attributes)
+			// the route owns the destination and authentication
+			for _, name := range []string{"Host", "Proxy-Authorization", "Authorization", "X-Api-Key"} {
+				req.Header.Del(name)
+			}
+			account.CatalogSession = &registry.CatalogSession{Token: token, ProxyURL: s.forkProxyURL(a), ClientVersion: version, Headers: req.Header}
+			if provider == "claude" && account.UsesClaudeOAuth() {
+				account.Transport = func(ctx context.Context) http.RoundTripper {
+					return helps.NewUtlsHTTPClient(ctx, cfg, a, 0).Transport
+				}
+			}
 		}
-		token = strings.TrimSpace(token)
-		if token == "" {
-			continue
-		}
-		accounts = append(accounts, registry.CatalogAccount{Route: forkCatalogRoute(a), Token: token, ProxyURL: s.forkProxyURL(a), ClientVersion: version})
+		accounts = append(accounts, account)
 	}
 	return accounts
 }
