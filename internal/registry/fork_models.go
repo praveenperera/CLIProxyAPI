@@ -27,6 +27,7 @@ type forkCatalogs struct {
 	base       staticModelsJSON
 	clientBase []byte
 	live       []forkCodexModel
+	accounts   map[string]forkProviderModels
 	files      []forkDropIn
 }
 
@@ -55,16 +56,24 @@ func forkSections(data *staticModelsJSON) map[string]*[]*ModelInfo {
 func (catalogs *forkCatalogs) staticSnapshot() staticModelsJSON {
 	data := catalogs.base
 	paid := []*[]*ModelInfo{&data.CodexTeam, &data.CodexPlus, &data.CodexPro}
+	var codex []*ModelInfo
+	for _, model := range catalogs.live {
+		codex = append(codex, model.info)
+	}
 	for _, tier := range paid {
-		var additions []*ModelInfo
-		for _, model := range catalogs.live {
-			if !slices.ContainsFunc(*tier, func(base *ModelInfo) bool { return strings.EqualFold(base.ID, model.info.ID) }) {
-				additions = append(additions, model.info)
-			}
-		}
-		*tier = upsertModelInfos(*tier, additions...)
+		*tier = addForkModels(*tier, codex)
 	}
 	sections := forkSections(&data)
+	for provider, accounts := range catalogs.accounts {
+		tier := sections[provider]
+		var live []*ModelInfo
+		for _, account := range accounts {
+			live = append(live, account.models...)
+		}
+		*tier = addForkModels(*tier, live)
+	}
+	// apply media defaults before local definitions, including for static lookups
+	data.XAI = WithXAIBuiltins(data.XAI)
 	for _, file := range catalogs.files {
 		if file.client != nil {
 			for _, tier := range paid {
@@ -144,6 +153,10 @@ func (catalogs *forkCatalogs) update(change func()) {
 	if _, err := catalogs.publishClient(catalogs.clientBase, "runtime"); err != nil {
 		log.Warn("could not update the Codex client catalog")
 	}
+	catalogs.publishStatic()
+}
+
+func (catalogs *forkCatalogs) publishStatic(routes ...string) {
 	data := catalogs.staticSnapshot()
 	modelsCatalogStore.mu.Lock()
 	old := modelsCatalogStore.data
@@ -152,5 +165,70 @@ func (catalogs *forkCatalogs) update(change func()) {
 	modelsCatalogStore.mu.Unlock()
 	changed := detectChangedProviders(old, &data)
 	catalogs.mu.Unlock()
-	notifyModelRefresh(changed)
+	notifyModelRefresh(mergeProviderNames(changed, routes))
+}
+
+func forkIDs(models []*ModelInfo) map[string]bool {
+	ids := make(map[string]bool, len(models))
+	for _, m := range models {
+		ids[strings.ToLower(strings.TrimSpace(m.ID))] = true
+	}
+	return ids
+}
+
+func addForkModels(base, live []*ModelInfo) []*ModelInfo {
+	if len(live) == 0 {
+		return base
+	}
+	known := forkIDs(base)
+	var missing []*ModelInfo
+	for _, model := range live {
+		if !known[strings.ToLower(model.ID)] {
+			missing = append(missing, model)
+		}
+	}
+	return upsertModelInfos(base, missing...)
+}
+
+// Models returns the account's own catalog before config aliases and exclusions
+func (route CatalogRoute) Models() []*ModelInfo {
+	forkModels.mu.Lock()
+	defer forkModels.mu.Unlock()
+	provider := "xai"
+	base := forkModels.base.XAI
+	if route.Mode == ClaudeOAuth || route.Mode == ClaudeKey {
+		provider = "claude"
+		base = forkModels.base.Claude
+	}
+	accounts := forkModels.accounts[provider]
+	live := accounts.forRoute(route)
+	models := cloneModelInfos(base)
+	if len(live) > 0 {
+		// xAI lists differ by route. Keep legacy Claude IDs absent
+		// from every account, but respect differences between account lists
+		allowed := forkIDs(live)
+		advertised := make(map[string]bool)
+		if provider == "claude" {
+			for _, account := range accounts {
+				for _, model := range account.models {
+					advertised[strings.ToLower(model.ID)] = true
+				}
+			}
+		}
+		models = slices.DeleteFunc(models, func(m *ModelInfo) bool {
+			id := strings.ToLower(m.ID)
+			return !allowed[id] && (provider == "xai" || advertised[id])
+		})
+		models = addForkModels(models, live)
+	}
+	if provider == "xai" {
+		models = WithXAIBuiltins(models)
+	}
+	for _, file := range forkModels.files {
+		models = upsertModelInfos(models, file.static[provider]...)
+		if provider == "xai" {
+			models = upsertModelInfos(models, file.static["grok"]...)
+		}
+	}
+	return models
 }

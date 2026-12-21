@@ -44,6 +44,7 @@ func isolateForkModels(t *testing.T) {
 		http.DefaultTransport = transport
 		forkModels.mu.Lock()
 		forkModels.live, forkModels.files = nil, nil
+		forkModels.accounts = nil
 		forkModels.base = *original
 		modelsCatalogStore.mu.Lock()
 		modelsCatalogStore.data = original

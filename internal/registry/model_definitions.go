@@ -248,7 +248,7 @@ func antigravityStaticModelAdvertisesWebSearch(model *ModelInfo) bool {
 
 // GetXAIModels returns the standard xAI Grok model definitions.
 func GetXAIModels() []*ModelInfo {
-	return WithXAIBuiltins(cloneModelInfos(getModels().XAI))
+	return cloneModelInfos(getModels().XAI)
 }
 
 // WithCodexBuiltins injects hard-coded Codex-only model definitions that should
@@ -596,7 +596,7 @@ func staticModelDefinitionsByChannel(channel string) []*ModelInfo {
 	case "antigravity":
 		return data.Antigravity
 	case "xai", "x-ai", "grok":
-		return WithXAIBuiltins(data.XAI)
+		return data.XAI
 	case "copilot":
 		return data.Copilot
 	case "devin":

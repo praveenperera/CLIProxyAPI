@@ -8,13 +8,21 @@ This fork tracks the latest release of [router-for-me/CLIProxyAPI](https://githu
 - Same-account retries for brief upstream errors (`routing.transient-retries`)
 - Quota history and per-session prompt cache usage reports in the v8 management API ([docs/management-api-v8.md](docs/management-api-v8.md))
 - Chat history capture to ClickHouse, storing each message once ([docs/chat-history.md](docs/chat-history.md))
-- Automatic Codex model discovery and local model files, with no restart or rebuild
+- Automatic Codex, Claude, and xAI model discovery and local model files, with no restart or rebuild
 
 The fork is kept as a short stack of commits on top of upstream and rebased, not merged, so the fork's changes stay readable as one diff against upstream.
 
 ## Add models without a rebuild
 
-The proxy checks OpenAI at startup, every 10 minutes, after account changes, and on a management catalog refresh. It tries active Codex OAuth accounts, starting with Pro. It adds missing entries to Codex Team, Plus, Pro, and the Codex client catalog. Each catalog keeps its own upstream definitions. A failed check keeps the last good list. Without an active account, the proxy uses the remote or embedded catalogs and local files. `--local-model` skips the OpenAI check.
+The proxy checks active Codex, Claude, and xAI accounts at startup, every 10 minutes, after account changes, and on a management catalog refresh. Each provider refreshes independently. A timeout, incomplete response, or failed check keeps the last good list for that account and route. Removing the last active account clears only that provider's live models. The proxy skips disabled, unavailable, and expired accounts. `--local-model` skips live discovery and keeps local file reloads active.
+
+The remote `models.json` catalog refreshes every three hours and has an embedded fallback. Live discovery adds missing IDs. If the base catalog later adds the same ID, its definition takes priority. Local files override both sources. API-key model lists and exclusions still control registration. Account prefixes and aliases apply as usual.
+
+- **Codex** checks `https://chatgpt.com/backend-api/codex/models` with OAuth, starting with Pro. It adds missing models to Team, Plus, Pro, and the Codex client catalog.
+- **Claude** reads up to 20 pages of 100 models from `https://api.anthropic.com/v1/models`. Max and Pro both listed the same 16 IDs in the December 21, 2026 check, including Opus and Sonnet 5.6. The proxy keeps each account's results separate. It preserves older base IDs absent from all lists. Claude API keys can use a custom HTTPS base URL.
+- **xAI** checks `https://cli-chat-proxy.grok.com/v1/models` for Grok CLI OAuth. With `using_api: true` or an API key, it checks `<base_url>/models` (default `https://api.x.ai/v1/models`). The CLI listed four IDs and the API listed 12 with the same OAuth account. After a successful check, the account uses only its route's listed models, built-in image, video and speech models, and local overrides. The API's optional `/v1/language-models` response supplies input and output types for matching IDs. The CLI supplies reasoning levels and search support, but no creation date or input types. New models default to text when types are missing.
+
+Catalog requests use each account's proxy or the global proxy. OAuth discovery uses official HTTPS hosts unless an xAI account explicitly sets `using_api: true` and a custom HTTPS API URL. The proxy does not follow redirects. If discovery has never succeeded, the base catalog and local files remain available. A catalog listing does not guarantee access to inference.
 
 Put `*.json` files in `extra-models` next to `config.yaml`, or set `CLIPROXY_EXTRA_MODELS_DIR`. The proxy checks for changes every three seconds. Files apply in name order. The last entry for an ID replaces the full definition. Remove the file to restore the previous definition.
 

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/MoeForge/moego/json"
 	log "github.com/sirupsen/logrus"
@@ -42,41 +41,24 @@ type CodexCatalogAccount struct {
 	ProxyURL    string
 }
 
-type forkCatalogAccountKey struct{}
-
 type forkCatalogStatus int
 
 func (status forkCatalogStatus) Error() string {
 	return fmt.Sprintf("catalog HTTP status %d", status)
 }
 
-func applyForkCatalogHeaders(req *http.Request, client *http.Client) {
-	account, _ := req.Context().Value(forkCatalogAccountKey{}).(*CodexCatalogAccount)
-	if account == nil || req.URL.Scheme != "https" || req.URL.Host != "chatgpt.com" || req.URL.Path != "/backend-api/codex/models" {
-		return
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	req.Header.Set("Authorization", "Bearer "+account.AccessToken)
-	req.Header.Set("Originator", "codex_cli_rs")
-	req.Header.Set("User-Agent", "codex_cli_rs/"+req.URL.Query().Get("client_version"))
-	if account.AccountID != "" {
-		req.Header.Set("ChatGPT-Account-Id", account.AccountID)
-	}
-}
-
 func fetchForkCodexModels(ctx context.Context, account *CodexCatalogAccount) ([]forkCodexModel, error) {
 	version := forkCodexVersion()
-	ctx = context.WithValue(withCatalogProxyURL(ctx, account.ProxyURL), forkCatalogAccountKey{}, account)
-	data, err := readCatalogSource(ctx, forkCodexModelsURL+"?client_version="+version)
+	headers := make(http.Header)
+	headers.Set("Authorization", "Bearer "+account.AccessToken)
+	headers.Set("Originator", "codex_cli_rs")
+	headers.Set("User-Agent", "codex_cli_rs/"+version)
+	if account.AccountID != "" {
+		headers.Set("ChatGPT-Account-Id", account.AccountID)
+	}
+	data, err := readForkCatalog(ctx, forkCodexModelsURL+"?client_version="+version, account.ProxyURL, headers)
 	if err != nil {
-		var status forkCatalogStatus
-		if errors.As(err, &status) {
-			return nil, status
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, context.DeadlineExceeded
-		}
-		return nil, errors.New("catalog request failed")
+		return nil, err
 	}
 	var payload struct {
 		Models []json.RawMessage `json:"models"`
@@ -98,16 +80,6 @@ func fetchForkCodexModels(ctx context.Context, account *CodexCatalogAccount) ([]
 		log.Warnf("skipped %d invalid live Codex models", len(payload.Models)-len(models))
 	}
 	return models, nil
-}
-
-var forkRefresh = make(chan struct{}, 1)
-
-// RequestForkModelRefresh coalesces account and management changes without blocking callers
-func RequestForkModelRefresh() {
-	select {
-	case forkRefresh <- struct{}{}:
-	default:
-	}
 }
 
 func refreshForkCodex(ctx context.Context, accounts []CodexCatalogAccount) {
@@ -132,50 +104,5 @@ func refreshForkCodex(ctx context.Context, accounts []CodexCatalogAccount) {
 		}
 		log.Infof("live Codex catalog from chatgpt.com: %d models: %s", len(ids), strings.Join(ids, ", "))
 		return
-	}
-}
-
-// RunForkModels tracks local model files and the native Codex catalog for the service lifetime
-func RunForkModels(ctx context.Context, configPath string, accounts func() []CodexCatalogAccount) {
-	dir := forkDirectory{path: os.Getenv("CLIPROXY_EXTRA_MODELS_DIR")}
-	if dir.path == "" {
-		dir.path = filepath.Join(filepath.Dir(configPath), "extra-models")
-	}
-	catalogRuntime.Lock()
-	local := catalogRuntime.local
-	catalogRuntime.Unlock()
-	files := time.NewTicker(3 * time.Second)
-	defer files.Stop()
-	periodic := time.NewTicker(10 * time.Minute)
-	defer periodic.Stop()
-	requests := make(chan struct{}, 1)
-	if !local && accounts != nil {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-requests:
-					refreshForkCodex(ctx, accounts())
-				}
-			}
-		}()
-	}
-	RequestForkModelRefresh()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-files.C:
-			dir.reload(false)
-			continue
-		case <-periodic.C:
-		case <-forkRefresh:
-		}
-		dir.reload(true)
-		select {
-		case requests <- struct{}{}:
-		default:
-		}
 	}
 }

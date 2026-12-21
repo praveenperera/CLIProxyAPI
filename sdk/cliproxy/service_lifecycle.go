@@ -243,7 +243,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	s.registerModelRefreshCallback()
 	if !homeEnabled {
-		go registry.RunForkModels(ctx, s.configPath, s.forkCodexAccounts)
+		go registry.RunForkModels(ctx, s.configPath, s.forkCodexAccounts, s.forkCatalogAccounts)
 		go s.runAntigravityModelRefresh(ctx)
 	}
 
